@@ -75,7 +75,15 @@ def test_speech_is_cleaned_end_to_end(home, settings, speech, models, container,
     # Marked: every original stream is still there plus the new track.
     after = media.probe(episode)
     assert len(after.audio) == 2
-    assert [s["codec_type"] for s in streams(episode)].count("subtitle") == 1
+    # The original subtitles, plus the censored copy written beside the audio.
+    assert [s["codec_type"] for s in streams(episode)].count("subtitle") == 2
+    assert after.our_subtitles == (1,)
+    assert not after.subtitles[0].written_here
+    masked = _subtitle_text(episode, 1)
+    for word in EXPECTED:
+        assert word not in masked.lower(), masked
+    assert "pass the salt" in masked.lower(), masked
+    assert "****" in masked, masked
     ours = after.cleaned_track
     assert ours is not None and ours.audio_index == 1 and ours.written_here
     tags = audio_tags(episode, 1)
@@ -208,3 +216,11 @@ def _clean(home, settings, models, episode, **changes) -> int:
     job = db.enqueue(kind="episode", title="Show", subtitle="S01E01", path=str(episode))
     pipeline.run_job(job, config.load(), cache)
     return job
+
+
+def _subtitle_text(path: Path, sub_index: int) -> str:
+    """The text of one subtitle track, as SRT."""
+    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
+                          "-map", f"0:s:{sub_index}", "-f", "srt", "-"],
+                         capture_output=True, text=True, check=True)
+    return out.stdout
