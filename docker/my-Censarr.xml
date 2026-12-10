@@ -29,9 +29,10 @@
   <Project>https://github.com/geoguy89/censarr</Project>
   <Overview>
     Adds a second audio track, "Censored - English", to shows and films from
-    Plex or Jellyfin (and Sonarr, if you use it), with the profanity muted. One file,
-    one extra track: the original audio is untouched and stays the default,
-    and the censored one is picked from the audio menu in Plex or Jellyfin.
+    Plex or Jellyfin (and Sonarr and Radarr, if you use them), with the
+    profanity muted, plus a matching subtitle track with the swears masked.
+    The original tracks are untouched and stay the default; the censored ones
+    are picked from the audio and subtitle menus in Plex or Jellyfin.
 
     Runs on the CPU as it comes. With an NVIDIA GPU and the Nvidia Driver
     plugin, add --runtime=nvidia to Extra Parameters (Advanced View). With no
@@ -49,6 +50,12 @@
   <DonateLink/>
   <Date>2026-09-18</Date>
   <Changes>
+### 2026-11-16
+- Censored subtitle track beside the censored audio; long files heard in
+  pieces; censor a whole library at once.
+### 2026-11-13
+- Radarr support, new films censor themselves, and a CPU-only image
+  (ghcr.io/geoguy89/censarr:latest-cpu).
 ### 1.1.0
 - Renamed from Cleanarr to Cens-arr. The image is now ghcr.io/geoguy89/censarr;
   the old cleanarr name keeps getting updates, and settings, history and tracks
@@ -56,7 +63,7 @@
 ### 1.0.0
 - First public release.
   </Changes>
-  <Requires>Plex or Jellyfin (Sonarr optional, for shows), with the media mounted at the paths it reports. An NVIDIA GPU and Ollama are optional.</Requires>
+  <Requires>Plex or Jellyfin (Sonarr and Radarr optional), with the media mounted at the paths it reports. An NVIDIA GPU and Ollama are optional.</Requires>
   <Config Name="WebUI" Target="8477" Default="8477" Mode="tcp"
           Description="The Cens-arr web interface." Type="Port"
           Display="always" Required="true" Mask="false">8477</Config>

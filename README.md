@@ -27,6 +27,9 @@ uncertain the word gets muted.
   gun”*); a swear Whisper missed is muted from the subtitles. Subtitles come
   from the file, a `.srt` beside it, or Plex or Jellyfin, which search for them
   online, and are lined up with the speech first.
+* **Censored subtitles too** — a subtitle track named like the censored audio,
+  with every muted swear masked (`What the **** is that?`), so turning
+  subtitles on does not put the words back on screen.
 * **One click to fix a wrong call**, per show or everywhere, and every mute is
   listed with its evidence.
 * **Shows that censor themselves** as new episodes arrive, from Sonarr, Plex or
@@ -87,7 +90,7 @@ until you press Save. Each Test button tries what is typed, before it is saved.
 
 | | |
 |---|---|
-| **A library** | Plex or Jellyfin, optionally with Sonarr for shows. Only asked what exists — except that the subtitle search asks Plex or Jellyfin to attach subtitles it finds (see [The subtitles](#the-subtitles)). |
+| **A library** | Plex or Jellyfin, optionally with Sonarr for shows and Radarr for films. Only asked what exists — except that the subtitle search asks Plex or Jellyfin to attach subtitles it finds (see [Subtitles and Whisper](#subtitles-and-whisper)). |
 | **Media** | Mounted so the paths your library reports exist in this container; see [Paths](#paths). |
 | **Subtitles** | Optional, and used when there: in the file, a `.srt` beside it, or found by Plex or Jellyfin. |
 | **GPU** | Optional. NVIDIA is much faster; CPU works, and has a smaller image of its own. See [Hardware](#hardware). |
@@ -172,11 +175,23 @@ NVIDIA_DRIVER_CAPABILITIES=compute,utility`.
 
 ### Unraid
 
-Copy `docker/my-Censarr.xml` to
+Search **Apps** (Community Applications) for *Cens-arr*. There are two
+templates; install one:
+
+| Template | Use it when | Image |
+|---|---|---|
+| **Cens-Arr** | You have an NVIDIA GPU and the **Nvidia Driver** plugin. `--runtime=nvidia` is already set. | `:latest` |
+| **Cens-Arr-CPU** | You have no NVIDIA GPU. A much smaller download. | `:latest-cpu` |
+
+The GPU one will not start without the Nvidia Driver plugin; that is the only
+difference that matters. Both keep everything in the appdata folder, so
+switching later loses nothing: change the tag, and add or remove
+`--runtime=nvidia` under Extra Parameters (Advanced View).
+
+Without Community Applications, copy `docker/my-Censarr.xml` to
 `/boot/config/plugins/dockerMan/templates-user/`, then **Docker → Add
-Container** and pick *Cens-arr* from the template dropdown. That gives you the
-icon, a WebUI link and a working Edit dialog. Updates work normally — the
-template pulls from ghcr.io.
+Container** and pick *Cens-arr* from the template dropdown. Updates work
+normally either way — the templates pull from ghcr.io.
 
 ### Building it yourself
 
@@ -320,10 +335,13 @@ the library reports costs nothing and leaves one fewer thing to get wrong.
 5. **Check** — the subtitles are lined up with what was heard, and every
    detection is read against them; swears only the subtitles have are added.
    See [Subtitles and Whisper](#subtitles-and-whisper).
-6. **Mute** — each match silenced with a 20 ms fade at each edge.
+6. **Mute** — each match silenced with a 20 ms fade at each edge. The
+   subtitles from step 5 are written out with the same words masked; see
+   [Censored subtitles](#censored-subtitles).
 7. **Verify, then swap** — the new file replaces the original **only** after
-   ffprobe confirms every original stream is present plus one, at the same
-   duration, correctly interleaved.
+   ffprobe confirms every original stream is present plus the censored audio
+   (and the censored subtitles, when written), at the same duration, correctly
+   interleaved.
 
 Transcripts are cached against the audio, so changing a word list and
 re-censoring skips the slow part.
@@ -406,7 +424,8 @@ listening step is skipped.
 stream next to the original. There is no second copy of the episode and no
 separate audio file: Plex or Jellyfin simply shows one more entry in the
 episode's audio menu. The original audio stream is copied across untouched and
-stays the default.
+stays the default. The censored subtitle track, when there is one, sits in the
+file the same way, beside any subtitles it already had.
 
 How a file gets there:
 
@@ -424,7 +443,7 @@ How a file gets there:
 
 The file grows by the size of the censored track, about 90 MB for a 25-minute
 episode; the Censored page shows the running total. **Remove** rewrites the file
-without that track and gives the space back.
+without that track (and its censored subtitles) and gives the space back.
 
 **Keep a copy of each original** (Settings → Advanced, off by default) also
 leaves `<file name>.censarr-backup` beside each file, doubling what it takes
