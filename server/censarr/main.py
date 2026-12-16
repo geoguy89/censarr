@@ -615,7 +615,7 @@ def put_settings(payload: dict):
     for key in ("categories", "custom_words", "allow_words", "pad_start", "pad_end",
                 "fade", "model", "device", "compute_type", "trim_silence", "keep_backup", "subtitle_track",
                 "asr_backend", "asr_url", "asr_remote_model",
-                "track_title", "plex_url", "judge_url", "judge_model",
+                "track_title", "censored_audio_priority", "plex_url", "judge_url", "judge_model",
                 "media_server", "jellyfin_url", "library_source",
                 "judge_threads", "judge_keep_alive", "bitrate_surround",
                 "bitrate_stereo", "ffmpeg_threads", "hold_policy",
@@ -1259,6 +1259,30 @@ def censor_library(payload: dict):
 @app.get("/api/library/censor-all")
 def censor_library_state():
     return dict(watching.backlog_state)
+
+
+@app.get("/api/library/audio-priority/preview")
+def audio_priority_preview(priority: str | None = None):
+    """Inspect existing censored files and report which ones would be remuxed
+    to match the selected audio priority."""
+    settings = config.load()
+    target = priority or settings.censored_audio_priority
+    if target not in media.AUDIO_PRIORITIES:
+        raise HTTPException(400, f"censored_audio_priority must be one of: {', '.join(media.AUDIO_PRIORITIES)}")
+    return watching.priority_preview(settings, target)
+
+
+@app.post("/api/library/audio-priority/apply")
+def audio_priority_apply():
+    """Queue stream-copy remux jobs to apply the saved audio priority to
+    previously censored files without re-transcribing."""
+    settings = config.load()
+    if settings.censored_audio_priority == "preserve":
+        raise HTTPException(400, "Choose 'First audio track' or 'First audio track and default' before applying to existing files")
+    result = watching.queue_priority_apply(settings)
+    if result["queued"]:
+        worker.nudge()
+    return result
 
 
 @app.post("/api/webhook/sonarr")

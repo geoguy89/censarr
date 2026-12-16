@@ -1639,7 +1639,8 @@ function renderQueue() {
           data-key="show-${j.id}" title="Select every queued episode of this show">${esc(j.title)}</button>
           <span class="muted">${esc(j.subtitle || '')}</span></div>
         <div class="sub">${i === 0 && !runningJob() ? 'Next up' : `#${i + 1} in line`}${
-          j.action === 'remove' ? ' · removing the censored track' : ''}${j.force ? ' · censoring again' : ''}${
+          j.action === 'remove' ? ' · removing the censored track'
+            : j.action === 'reorder' ? ' · updating audio priority' : ''}${j.force ? ' · censoring again' : ''}${
           j.message && j.message !== 'retrying' ? ` · ${esc(j.message)}` : ''}</div>
       </div>
       <div class="actions">
@@ -1955,6 +1956,7 @@ function collect() {
     recheck_api_key: F('recheck_api_key').value.trim(),
     pad_start: F('pad_start').value, pad_end: F('pad_end').value, fade: F('fade').value,
     track_title: F('track_title').value.trim(),
+    censored_audio_priority: F('censored_audio_priority').value || 'preserve',
     check_in_context: tags('check_in_context'),
     allow_words_by_title: Object.fromEntries($$('[data-title-tags]')
       .map((host) => [host.dataset.titleTags, tagWords(host)])
@@ -1985,6 +1987,7 @@ form.addEventListener('change', (e) => {
   if (e.target.name === 'media_server') { renderMediaServer(); mediaNow(); }
   if (e.target.name === 'asr_backend') renderAsrBackend();
   if (e.target.name === 'device') renderHardwareNote();
+  if (e.target.name === 'censored_audio_priority') renderAudioPriority();
   if (e.target.getAttribute('aria-invalid')) clearError(e.target.name);
   markDirty();
 });
@@ -2035,6 +2038,7 @@ function fillSettings(s) {
   set('recheck_api_key', s.recheck_api_key);
   set('pad_start', s.pad_start); set('pad_end', s.pad_end); set('fade', s.fade);
   set('track_title', s.track_title);
+  set('censored_audio_priority', s.censored_audio_priority || 'preserve');
   set('judge_url', s.judge_url); set('judge_model', s.judge_model);
   set('judge_threads', String(s.judge_threads));
   if (F('judge_threads').value !== String(s.judge_threads)) {
@@ -2060,6 +2064,7 @@ function fillSettings(s) {
   renderMediaServer();
   set('hold_policy', s.hold_policy);
   renderAsrBackend();
+  renderAudioPriority();
   clearErrors();
   form._filled = true;
   snapshot = JSON.stringify(collect());
@@ -2152,6 +2157,66 @@ function renderAsrBackend() {
   $('#asr-remote').hidden = !remote;
   $('#asr-builtin').hidden = remote;
 }
+
+function renderAudioPriority() {
+  const wrap = $('#priority-apply-wrap');
+  if (!wrap) return;
+  const val = F('censored_audio_priority')?.value || 'preserve';
+  wrap.hidden = val === 'preserve';
+}
+
+ACTIONS['apply-audio-priority'] = async (el) => {
+  if (settingsDirty) {
+    toast('Save your settings first, then apply to existing files');
+    return;
+  }
+  const priority = F('censored_audio_priority')?.value || 'preserve';
+  if (priority === 'preserve') return;
+  setBusy(el, true);
+  let est;
+  try {
+    est = await api(`/api/library/audio-priority/preview?priority=${encodeURIComponent(priority)}`);
+  } finally {
+    setBusy(el, false);
+  }
+  if (!est.needs_remux) {
+    if (est.already_matching) {
+      toast(`All ${plural(est.already_matching, 'eligible file')} already match this priority`
+        + (est.ambiguous_count ? ` (${plural(est.ambiguous_count, 'file')} skipped for manual review)` : ''));
+    } else if (est.already_queued) {
+      toast(`${plural(est.already_queued, 'file')} already in the queue`);
+    } else if (est.ambiguous_count) {
+      toast(`No files ready to remux (${plural(est.ambiguous_count, 'file')} skipped for manual review)`);
+    } else {
+      toast('No previously censored files found');
+    }
+    return;
+  }
+  const lines = [
+    `${plural(est.needs_remux, 'file')} will be remuxed without re-running Whisper or re-encoding.`,
+    `Eligible: ${est.eligible} · Already matching: ${est.already_matching}`
+      + (est.already_queued ? ` · Already queued: ${est.already_queued}` : '') + '.',
+    `Data to rewrite: about ${size(est.rewrite_bytes)}. Temporary disk space needed beside the largest file: about ${size(est.temp_bytes)}.`,
+  ];
+  if (est.ambiguous_count) {
+    const sample = (est.ambiguous || []).slice(0, 3)
+      .map((a) => `${a.title}${a.subtitle ? ` ${a.subtitle}` : ''} (${a.reason})`).join('; ');
+    lines.push(`${plural(est.ambiguous_count, 'file')} skipped for manual review${sample ? `: ${sample}` : ''}.`);
+  }
+  const answer = await ask(
+    `Apply audio priority to ${plural(est.needs_remux, 'existing file')}?`,
+    lines.join(' '),
+    [{ label: 'Queue remux', value: 'yes', primary: true }],
+  );
+  if (answer !== 'yes') return;
+  setBusy(el, true);
+  try {
+    const result = await api('/api/library/audio-priority/apply', { method: 'POST' });
+    toast(result.queued ? `Queued ${plural(result.queued, 'file')} to update audio priority` : 'Nothing new to queue');
+  } finally {
+    setBusy(el, false);
+  }
+};
 
 function clearErrors() {
   $$('[data-error-for]', form).forEach((p) => { p.textContent = ''; });

@@ -486,6 +486,8 @@ def cleaned_paths(paths: list[str]) -> dict[str, dict]:
                 if row["status"] in ("done", "skipped"):
                     out.pop(row["path"], None)
                 continue
+            if _reorder(row):
+                continue
             out[row["path"]] = {"job_id": row["id"], "status": row["status"],
                                 "muted": row["muted"], "finished_at": row["finished_at"],
                                 "added_bytes": row["added_bytes"]}
@@ -500,6 +502,12 @@ def _removal(row) -> bool:
     to take out. Until it finishes, or if it failed, the track is still there,
     so the clean before it still stands."""
     return (row["action"] or "clean") == "remove"
+
+
+def _reorder(row) -> bool:
+    """A job that reorders an existing censored audio track without re-censoring.
+    It leaves the clean job's history, detections and byte counts untouched."""
+    return (row["action"] or "clean") == "reorder"
 
 
 # The newest finished clean of each file. Cleaning again replaces the track in
@@ -600,8 +608,19 @@ def job_paths() -> dict[str, str]:
             if r["status"] in ("done", "skipped"):
                 out.pop(r["path"], None)
             continue
+        if _reorder(r):
+            if r["status"] in ("queued", "running"):
+                out[r["path"]] = r["status"]
+            continue
         out[r["path"]] = r["status"]
     return out
+
+
+def cleaned_files() -> list[sqlite3.Row]:
+    """Latest finished clean job for every file that currently has a censored track."""
+    return connect().execute(
+        f"SELECT * FROM job WHERE status='done' AND id IN ({_LATEST_CLEAN}) "
+        "ORDER BY finished_at DESC, id DESC").fetchall()
 
 
 def job_kinds() -> dict[str, str]:

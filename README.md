@@ -251,7 +251,7 @@ numbered in the order things need doing:
    words.
 3. **Listening** — download the speech model here rather than during your first
    censor run.
-4. **Muting** — padding, fade and the new track's name. The defaults are fine.
+4. **Muting** — padding, fade, the new track's name, and audio track priority. The defaults are fine.
 5. **Second opinion** — optional: another Whisper server, or your own model,
    to check a sound-alike before it is left in. The subtitles themselves are
    always used.
@@ -424,8 +424,50 @@ listening step is skipped.
 stream next to the original. There is no second copy of the episode and no
 separate audio file: Plex or Jellyfin simply shows one more entry in the
 episode's audio menu. The original audio stream is copied across untouched and
-stays the default. The censored subtitle track, when there is one, sits in the
+stays the default unless you opt in to **Censored audio track priority**
+(Settings → Muting). The censored subtitle track, when there is one, sits in the
 file the same way, beside any subtitles it already had.
+
+### Censored audio track priority
+
+By default (**Preserve existing behavior**), the censored audio track is appended
+after the original tracks and is not marked as default. If you want Plex,
+Jellyfin or other players to pick the censored track automatically while keeping
+the original audio available in the audio menu, choose one of the priority modes
+in **Settings → Muting** (`censored_audio_priority` in `config.yaml`):
+
+* **Preserve existing behavior** (`preserve`, default) — appends the censored
+  track without changing existing audio order or default flags.
+* **First audio track** (`first`) — places the censored track first among audio
+  streams while preserving the relative order and default flags of the original
+  audio tracks.
+* **First audio track and default** (`first_and_default`, recommended for Plex) —
+  places the censored track first, marks it as default, and clears the default
+  flag from other audio tracks while preserving other dispositions (such as
+  commentary, hearing-impaired, and subtitle forced/default flags).
+
+**Plex notes and limitations:** Plex generally selects the first audio track
+matching a user's preferred language and may ignore the container's default
+disposition flag alone, which is why ordering the stream first matters.
+Previously selected audio tracks for a user and individual client preferences
+may still override this. Original audio tracks remain in the file, so this is a
+playback convenience rather than parental-control enforcement.
+
+**Existing censored files:** Changing the setting only affects newly processed
+files. To update previously censored files without running Whisper again or
+re-encoding audio/video, save your setting and click **Apply to existing
+censored files…** in Settings → Muting. Cens-arr previews how many files need
+remuxing, how much data will be rewritten, and the temporary disk space needed
+beside the largest file before queueing stream-copy remux jobs. Files with
+ambiguous track layouts are skipped and reported for manual review.
+
+**Reversibility and hardlinks:** In Matroska (`.mkv`), Cens-arr records which
+original audio track(s) were default before taking over, so **Remove** restores
+them; in MP4 (which drops custom stream tags), removing a default censored track
+conservatively marks the first remaining audio track as default if none is set.
+As with all Cens-arr writes, replacement uses an atomic `os.replace()` beside
+the original file, which safely breaks any hardlink (such as a torrent seed)
+without mutating the shared inode.
 
 How a file gets there:
 
