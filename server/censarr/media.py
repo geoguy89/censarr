@@ -42,10 +42,17 @@ KNOWN_TITLES = {DEFAULT_CLEAN_TITLE.lower(), "cleaned - english"}
 # drops them, which is why the names are still matched as well.
 MARK_KEY = "censarr"
 MARK_VALUE = "1"
+# Written on the censored audio track when it takes over the default flag, so
+# removing it later can restore the original default audio track(s) in MKV.
+ORIG_DEFAULT_KEY = "censarr_orig_default"
 # Written by the same app under its old name, Cleanarr: still ours.
 OLD_MARK_KEYS = ("cleanarr",)
 # Tracks it named by default before the rename.
 OLD_DEFAULT_TITLES = ("Cleaned - English",)
+
+AUDIO_PRIORITIES = ("preserve", "first", "first_and_default")
+_PASSTHROUGH_DEFAULT_CONTAINERS = {"mkv", "mka"}
+_UNKNOWN_LANGUAGES = {"", "und", "unknown"}
 
 
 def set_clean_title(title: str, also_known=()) -> None:
@@ -83,6 +90,8 @@ class AudioStream:
     mark: str = ""
     # When the track's first sample plays, in seconds - see speech_offset.
     start: float = 0.0
+    orig_default: str = ""
+    dispositions: dict[str, int] = field(default_factory=dict)
 
     @property
     def is_cleaned(self) -> bool:
@@ -163,6 +172,7 @@ class Probe:
     subtitles: list[SubtitleStream] = field(default_factory=list)
     # The file's own start time; ffmpeg counts every stream's time from here.
     start: float = 0.0
+    attachments: int = 0
 
     @property
     def cleaned_track(self) -> AudioStream | None:
@@ -204,6 +214,7 @@ def probe(path: str | Path) -> Probe:
             continue
         if s.get("codec_type") != "audio":
             continue
+        disp = {k: int(v) for k, v in (s.get("disposition") or {}).items() if v}
         audio.append(AudioStream(
             index=int(s.get("index", 0)),
             audio_index=ai,
@@ -212,11 +223,13 @@ def probe(path: str | Path) -> Probe:
             sample_rate=int(s.get("sample_rate", 48000) or 48000),
             language=str(tags.get("language", "")),
             title=str(tags.get("title", "")),
-            default=bool((s.get("disposition") or {}).get("default")),
+            default=bool(disp.get("default")),
             handler=str(tags.get("handler_name", "")),
             mark=str(tags.get(MARK_KEY) or next(
                 (tags[k] for k in OLD_MARK_KEYS if tags.get(k)), "")),
             start=_seconds(s.get("start_time")),
+            orig_default=str(tags.get(ORIG_DEFAULT_KEY) or ""),
+            dispositions=disp,
         ))
         ai += 1
     return Probe(
@@ -227,6 +240,7 @@ def probe(path: str | Path) -> Probe:
         container=path.suffix.lower().lstrip("."),
         subtitles=subtitles,
         start=_seconds((data.get("format") or {}).get("start_time")),
+        attachments=sum(1 for s in streams if s.get("codec_type") == "attachment"),
     )
 
 
@@ -420,12 +434,95 @@ def _run_with_progress(cmd: list[str], progress=None) -> None:
         raise MediaError("ffmpeg failed: " + " / ".join(stderr_tail)[:400])
 
 
+def cleaned_language(track: AudioStream) -> str:
+    """Language metadata to copy onto the censored track, or '' when unknown."""
+    lang = (track.language or "").strip()
+    return "" if lang.lower() in _UNKNOWN_LANGUAGES else lang
+
+
+def _orig_default_value(original: Probe, kept_audio: list[AudioStream],
+                        dropped_indices: set[int]) -> str:
+    """Which original audio tracks were default before Cens-arr took over.
+
+    Stored as 0-based indices into `kept_audio` (comma-separated), or "none"
+    when no original track was default. Re-censoring or reordering carries an
+    already-recorded value forward so the true original defaults are never lost.
+    """
+    for a in original.audio:
+        if a.audio_index in dropped_indices and a.orig_default:
+            return a.orig_default
+    defaults = [str(i) for i, a in enumerate(kept_audio) if a.default]
+    return ",".join(defaults) if defaults else "none"
+
+
+def _restore_default_indices(kept_audio: list[AudioStream],
+                             dropped_tracks: list[AudioStream]) -> set[int]:
+    """0-based indices into `kept_audio` that should be marked default when a
+    default censored track is removed or demoted.
+
+    Acts only when a dropped/demoted track was default and no kept original
+    audio track is currently marked default. Uses the recorded MKV tag when
+    present; otherwise falls back conservatively to index 0.
+    """
+    if not kept_audio or not any(a.default for a in dropped_tracks):
+        return set()
+    if any(a.default for a in kept_audio):
+        return set()
+    recorded = next((a.orig_default.strip() for a in dropped_tracks if a.orig_default.strip()), "")
+    if recorded == "none":
+        return set()
+    if recorded:
+        indices = {
+            int(token.strip())
+            for token in recorded.split(",")
+            if token.strip().isdigit() and 0 <= int(token.strip()) < len(kept_audio)
+        }
+        if indices:
+            return indices
+    return {0}
+
+
+def _restore_default_args(kept_audio: list[AudioStream],
+                          dropped_tracks: list[AudioStream],
+                          audio_offset: int = 0) -> list[str]:
+    """Disposition flags to restore original defaults on track removal."""
+    return [
+        arg
+        for idx in sorted(_restore_default_indices(kept_audio, dropped_tracks))
+        for arg in (f"-disposition:a:{audio_offset + idx}", "+default")
+    ]
+
+
+def _muxer_default_mode(container: str) -> list[str]:
+    """Keep Matroska from silently overriding explicit default dispositions."""
+    if container in _PASSTHROUGH_DEFAULT_CONTAINERS:
+        return ["-default_mode", "passthrough"]
+    return []
+
+
+def matches_priority(p: Probe, priority: str, cleaned_index: int | None = None) -> bool:
+    """True when the file's censored audio track already satisfies `priority`."""
+    if priority == "preserve":
+        return True
+    cleaned = (next((a for a in p.audio if a.audio_index == cleaned_index), None)
+               if cleaned_index is not None else p.cleaned_track)
+    if cleaned is None:
+        return False
+    if priority == "first":
+        return cleaned.audio_index == 0 and not cleaned.default
+    if priority == "first_and_default":
+        return (cleaned.audio_index == 0 and cleaned.default
+                and all(not a.default for a in p.audio if a.audio_index != 0))
+    raise ValueError(f"unknown audio priority: {priority!r}")
+
+
 def build_cleaned_file(original: Probe, track: AudioStream,
                        spans: list[tuple[float, float]], dest: Path,
-                       title: str = "", language: str = "eng",
+                       title: str = "", language: str | None = None,
                        fade: float = 0.02, drop_audio: tuple[int, ...] = (),
                        surround_bitrate: str = "384k", stereo_bitrate: str = "192k",
                        subtitles: Path | None = None, drop_subtitles: tuple[int, ...] = (),
+                       priority: str = "preserve",
                        progress=None) -> Path:
     """Silence the words and write the finished file in one pass.
 
@@ -434,46 +531,88 @@ def build_cleaned_file(original: Probe, track: AudioStream,
     episode that was about a third of the time for no benefit: the filter and
     the encoder settings are identical either way.
     """
+    if priority not in AUDIO_PRIORITIES:
+        raise ValueError(f"unknown audio priority: {priority!r}")
     args, _codec = _encoder_for(original.container, track.channels, track.codec,
                                 surround_bitrate, stereo_bitrate)
     title = title or CLEAN_TITLE
-    new_index = len(original.audio) - len(drop_audio)
+    lang = cleaned_language(track) if language is None else (language or "").strip()
     sub_codec = SUBTITLE_CODECS.get(original.container) if subtitles else None
+    drop_set = set(drop_audio)
+    drop_sub_set = set(drop_subtitles)
+    kept_audio = [a for a in original.audio if a.audio_index not in drop_set]
+    dropped_tracks = [a for a in original.audio if a.audio_index in drop_set]
 
     cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", *_threads(),
            "-i", str(original.path)]
     if sub_codec:
         cmd += ["-i", str(subtitles)]
-    cmd += ["-filter_complex_script", str(_filter_script(spans, track, fade)),
-            "-map", "0"]
-    for index in drop_audio:
-        cmd += ["-map", f"-0:a:{index}"]
-    for index in drop_subtitles:
-        cmd += ["-map", f"-0:s:{index}"]
-    cmd += ["-map", "[clean]"]
-    if sub_codec:
-        new_sub = len(original.subtitles) - len(drop_subtitles)
-        cmd += ["-map", "1:s:0"]
+    cmd += ["-filter_complex_script", str(_filter_script(spans, track, fade))]
+
+    if priority == "preserve":
+        new_index = len(kept_audio)
+        cmd += ["-map", "0"]
+        for index in drop_audio:
+            cmd += ["-map", f"-0:a:{index}"]
+        for index in drop_subtitles:
+            cmd += ["-map", f"-0:s:{index}"]
+        cmd += ["-map", "[clean]"]
+        if sub_codec:
+            new_sub = len(original.subtitles) - len(drop_sub_set)
+            cmd += ["-map", "1:s:0"]
+    else:
+        new_index = 0
+        cmd += ["-map", "0:v?", "-map", "[clean]"]
+        for a in kept_audio:
+            cmd += ["-map", f"0:a:{a.audio_index}"]
+        for s in original.subtitles:
+            if s.sub_index not in drop_sub_set:
+                cmd += ["-map", f"0:s:{s.sub_index}"]
+        if sub_codec:
+            new_sub = len(original.subtitles) - len(drop_sub_set)
+            cmd += ["-map", "1:s:0"]
+        cmd += ["-map", "0:t?", "-map", "0:d?"]
+
     cmd += ["-c", "copy",
             # Only the new stream is encoded; everything else is copied.
             f"-c:a:{new_index}", args[1], f"-b:a:{new_index}", args[3],
             f"-metadata:s:a:{new_index}", f"title={title}",
             # MP4 drops the title and keeps this one. Harmless on Matroska.
             f"-metadata:s:a:{new_index}", f"handler_name={title}",
-            f"-metadata:s:a:{new_index}", f"language={language}",
             # Kept by Matroska, ignored by MP4: the track stays ours even if
             # the name is changed later.
-            f"-metadata:s:a:{new_index}", f"{MARK_KEY}={MARK_VALUE}",
-            f"-disposition:a:{new_index}", "0"]
+            f"-metadata:s:a:{new_index}", f"{MARK_KEY}={MARK_VALUE}"]
+    if lang:
+        cmd += [f"-metadata:s:a:{new_index}", f"language={lang}"]
+
+    if priority == "preserve":
+        cmd += [f"-disposition:a:{new_index}", "0"]
+    elif priority == "first":
+        cmd += ["-disposition:a:0", "0"]
+        restore_idx = _restore_default_indices(kept_audio, dropped_tracks)
+        for i, orig_a in enumerate(kept_audio):
+            is_def = (i in restore_idx) if restore_idx else orig_a.default
+            cmd += [f"-disposition:a:{i + 1}", "+default" if is_def else "-default"]
+    else:  # first_and_default
+        orig_default = _orig_default_value(original, kept_audio, drop_set)
+        cmd += [f"-metadata:s:a:0", f"{ORIG_DEFAULT_KEY}={orig_default}",
+                "-disposition:a:0", "default"]
+        for out_i in range(1, len(kept_audio) + 1):
+            cmd += [f"-disposition:a:{out_i}", "-default"]
+
     if sub_codec:
         # The same name and marks as the audio, so a player lists the pair
         # together and removal can tell it was written here.
         cmd += [f"-c:s:{new_sub}", sub_codec,
                 f"-metadata:s:s:{new_sub}", f"title={title}",
                 f"-metadata:s:s:{new_sub}", f"handler_name={title}",
-                f"-metadata:s:s:{new_sub}", f"language={language}",
                 f"-metadata:s:s:{new_sub}", f"{MARK_KEY}={MARK_VALUE}",
                 f"-disposition:s:{new_sub}", "0"]
+        if lang:
+            cmd += [f"-metadata:s:s:{new_sub}", f"language={lang}"]
+
+    if priority != "preserve":
+        cmd += _muxer_default_mode(original.container)
     cmd += [
             # Interleave strictly. Left to itself ffmpeg gives up on ordering
             # after max_interleave_delta (10s) when a file has sparse streams -
@@ -494,6 +633,44 @@ def build_cleaned_file(original: Probe, track: AudioStream,
         _run_with_progress(cmd, progress)
     finally:
         Path(script).unlink(missing_ok=True)
+    return dest
+
+
+def reorder_cleaned_track(original: Probe, dest: Path, cleaned_index: int,
+                          priority: str, progress=None) -> Path:
+    """Remux an already-censored file to apply `priority` without re-encoding."""
+    if priority not in ("first", "first_and_default"):
+        raise ValueError(f"reorder requires 'first' or 'first_and_default', got {priority!r}")
+    cleaned = next((a for a in original.audio if a.audio_index == cleaned_index), None)
+    if cleaned is None:
+        raise MediaError(f"no audio stream at index {cleaned_index}")
+    kept_audio = [a for a in original.audio if a.audio_index != cleaned_index]
+
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", *_threads(),
+           "-i", str(original.path),
+           "-map", "0:v?",
+           "-map", f"0:a:{cleaned_index}"]
+    for a in kept_audio:
+        cmd += ["-map", f"0:a:{a.audio_index}"]
+    cmd += ["-map", "0:s?", "-map", "0:t?", "-map", "0:d?", "-c", "copy"]
+
+    if priority == "first":
+        cmd += ["-disposition:a:0", "-default"]
+        restore_idx = _restore_default_indices(kept_audio, [cleaned])
+        for i, orig_a in enumerate(kept_audio):
+            is_def = (i in restore_idx) if restore_idx else orig_a.default
+            cmd += [f"-disposition:a:{i + 1}", "+default" if is_def else "-default"]
+    else:  # first_and_default
+        orig_default = _orig_default_value(original, kept_audio, {cleaned_index})
+        cmd += [f"-metadata:s:a:0", f"{ORIG_DEFAULT_KEY}={orig_default}",
+                "-disposition:a:0", "+default"]
+        for out_i in range(1, len(kept_audio) + 1):
+            cmd += [f"-disposition:a:{out_i}", "-default"]
+
+    cmd += [*_muxer_default_mode(original.container),
+            "-max_interleave_delta", "0",
+            "-progress", "pipe:1", "-nostats", str(dest)]
+    _run_with_progress(cmd, progress)
     return dest
 
 
@@ -593,7 +770,8 @@ def check_interleave(path: Path, cleaned_index: int, duration: float,
 def verify_replacement(original: Probe, candidate: Path,
                        expected_audio: int | None = None,
                        expect_cleaned: bool = True,
-                       expected_subtitles: int | None = None) -> Probe:
+                       expected_subtitles: int | None = None,
+                       expected_priority: str | None = None) -> Probe:
     """Refuse a file that lost anything on the way through.
 
     `expect_cleaned` is False for a removal, where the new file is meant to
@@ -612,6 +790,10 @@ def verify_replacement(original: Probe, candidate: Path,
         raise MediaError(
             f"the new file has {len(got.subtitles)} subtitle tracks, "
             f"expected {expected_subtitles}")
+    if original.attachments and got.attachments != original.attachments:
+        raise MediaError(
+            f"the new file has {got.attachments} attachments, "
+            f"the original had {original.attachments}")
     if expect_cleaned and got.cleaned_track is None:
         raise MediaError(
             f"the new file has no track named “{CLEAN_TITLE}”")
@@ -622,8 +804,24 @@ def verify_replacement(original: Probe, candidate: Path,
             f"the new file is {got.duration:.1f}s long, the original was "
             f"{original.duration:.1f}s")
     cleaned = got.cleaned_track if expect_cleaned else None
-    if cleaned is not None and cleaned.audio_index != 0:
-        check_interleave(candidate, cleaned.audio_index, got.duration)
+    if cleaned is not None and expected_priority in ("first", "first_and_default"):
+        if cleaned.audio_index != 0:
+            raise MediaError(
+                f"the censored track landed at audio index {cleaned.audio_index}, "
+                f"expected 0")
+        if expected_priority == "first_and_default":
+            if not cleaned.default:
+                raise MediaError("the censored track is not marked as default")
+            others = [a.audio_index for a in got.audio if a.audio_index != 0 and a.default]
+            if others:
+                raise MediaError(
+                    f"original audio track(s) {others} are still marked as default")
+        elif expected_priority == "first" and cleaned.default:
+            raise MediaError("the censored track was unexpectedly marked as default")
+    if cleaned is not None and len(got.audio) > 1:
+        ref = next((a.audio_index for a in got.audio if a.audio_index != cleaned.audio_index), None)
+        if ref is not None:
+            check_interleave(candidate, cleaned.audio_index, got.duration, reference=ref)
     return got
 
 
@@ -638,15 +836,23 @@ def remove_cleaned_track(original: Probe, dest: Path, drop=None,
         a.audio_index for a in original.audio if a.is_cleaned]
     if not drop:
         return 0
+    drop_set = set(drop)
+    kept_audio = [a for a in original.audio if a.audio_index not in drop_set]
+    dropped_tracks = [a for a in original.audio if a.audio_index in drop_set]
+    restore = _restore_default_args(kept_audio, dropped_tracks, audio_offset=0)
+
     cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", *_threads(),
            "-i", str(original.path), "-map", "0"]
     for index in drop:
         cmd += ["-map", f"-0:a:{index}"]
     for index in drop_subtitles:
         cmd += ["-map", f"-0:s:{index}"]
+    cmd += ["-c", "copy", *restore]
+    if restore or any(a.default for a in dropped_tracks):
+        cmd += _muxer_default_mode(original.container)
     # After the inputs: -max_interleave_delta is a muxer option (see
     # build_cleaned_file).
-    cmd += ["-c", "copy", "-max_interleave_delta", "0",
+    cmd += ["-max_interleave_delta", "0",
             "-progress", "pipe:1", "-nostats", str(dest)]
     _run_with_progress(cmd, progress)
     return len(drop)

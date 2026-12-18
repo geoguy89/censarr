@@ -537,6 +537,26 @@
                     censored under an older name are still recognised. Don't
                     reuse a name your files' own tracks already have.</p>
                   <p class="error-text" data-error-for="track_title"></p></div>
+                <div class="field"><label for="f-priority">Censored audio track priority</label>
+                  <select id="f-priority" name="censored_audio_priority">
+                    <option value="preserve">Preserve existing behavior</option>
+                    <option value="first">First audio track</option>
+                    <option value="first_and_default">First audio track and default (recommended for Plex)</option>
+                  </select>
+                  <p class="hint">Controls how censored audio is positioned in newly
+                    processed files. Plex generally selects the first audio track
+                    matching a user's preferred language. Previously selected tracks
+                    and individual player preferences may override this. Original
+                    audio tracks remain available.</p>
+                  <p class="error-text" data-error-for="censored_audio_priority"></p></div>
+              </div>
+              <div class="field" id="priority-apply-wrap" hidden>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <button type="button" class="btn ghost sm" id="btn-apply-priority"
+                    data-action="apply-audio-priority">Apply to existing censored files…</button>
+                  <span class="hint" style="margin:0">Remuxes already-censored files
+                    to match this setting without running Whisper or re-encoding.</span>
+                </div>
               </div>
             </section>
 

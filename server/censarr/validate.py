@@ -20,6 +20,7 @@ CHOICES = {
     "device": ("auto", "cuda", "cpu"),
     "compute_type": ("auto", "int8", "int8_float16", "float16", "float32"),
     "hold_policy": tuple(arr.HOLD_POLICIES),
+    "censored_audio_priority": ("preserve", "first", "first_and_default"),
 }
 
 URLS = {

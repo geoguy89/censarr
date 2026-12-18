@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import arr, asr, config, db, library, pipeline
+from . import arr, asr, config, db, library, media, pipeline
 
 # How long an idle queue holds the speech model before handing its ~2GB back.
 # Was ten minutes, which left the card two gigabytes down long after the last
@@ -168,6 +168,152 @@ def queue_library(kind: str, settings=None) -> int:
     finally:
         backlog_state["running"] = False
         _backlog_lock.release()
+
+
+def _inspect_for_priority(rows, priority: str, open_paths: set[str]):
+    """Classify previously censored files for applying `priority`.
+
+    Returns (to_remux, already_matching, already_queued, ambiguous).
+    """
+    to_remux: list[tuple[object, int]] = []
+    already_matching = 0
+    already_queued = 0
+    ambiguous: list[dict] = []
+
+    for row in rows:
+        path_str = row["path"]
+        if path_str in open_paths:
+            already_queued += 1
+            continue
+        p = Path(path_str)
+        if not p.is_file():
+            ambiguous.append({"title": row["title"], "subtitle": row["subtitle"],
+                              "path": path_str, "reason": "file not found on disk"})
+            continue
+        try:
+            probed = media.probe(p)
+        except media.MediaError as exc:
+            ambiguous.append({"title": row["title"], "subtitle": row["subtitle"],
+                              "path": path_str, "reason": str(exc)})
+            continue
+        ours = [a for a in probed.audio if a.is_cleaned]
+        if not ours:
+            ambiguous.append({"title": row["title"], "subtitle": row["subtitle"],
+                              "path": path_str, "reason": "no Cens-arr audio track found"})
+            continue
+        if len(ours) > 1:
+            ambiguous.append({"title": row["title"], "subtitle": row["subtitle"],
+                              "path": path_str, "reason": "multiple Cens-arr audio tracks"})
+            continue
+        cleaned = ours[0]
+        if media.matches_priority(probed, priority, cleaned.audio_index):
+            already_matching += 1
+            continue
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        to_remux.append((row, size))
+
+    return to_remux, already_matching, already_queued, ambiguous
+
+
+_PREVIEW_TTL_SECONDS = 300.0
+_preview_cache_lock = threading.Lock()
+_preview_cache: dict = {}
+
+
+def _preview_key(settings, target: str, rows) -> tuple:
+    return (
+        target,
+        settings.track_title,
+        tuple(settings.known_track_titles or ()),
+        tuple((r["id"], r["path"]) for r in rows),
+    )
+
+
+def priority_preview(settings=None, priority: str | None = None) -> dict:
+    """Preview what applying `priority` to existing censored files would do."""
+    settings = settings or config.load()
+    target = priority or getattr(settings, "censored_audio_priority", "preserve")
+    if target not in media.AUDIO_PRIORITIES:
+        raise ValueError(f"unknown audio priority: {target!r}")
+    media.set_clean_title(settings.track_title, settings.known_track_titles)
+    rows = db.cleaned_files()
+    open_paths = {p for p, st in db.job_paths().items() if st in ("queued", "running")}
+    to_remux, already_matching, already_queued, ambiguous = _inspect_for_priority(
+        rows, target, open_paths)
+    with _preview_cache_lock:
+        _preview_cache.clear()
+        _preview_cache.update(
+            key=_preview_key(settings, target, rows),
+            at=time.monotonic(),
+            to_remux=[dict(r) for r, _ in to_remux],
+            already_matching=already_matching,
+            already_queued=already_queued,
+            ambiguous_count=len(ambiguous),
+        )
+    rewrite_bytes = sum(size for _, size in to_remux)
+    largest = max((size for _, size in to_remux), default=0)
+    temp_bytes = (largest + 512 * 1024 * 1024) if largest else 0
+    return {
+        "priority": target,
+        "eligible": len(to_remux) + already_matching,
+        "already_matching": already_matching,
+        "needs_remux": len(to_remux),
+        "already_queued": already_queued,
+        "rewrite_bytes": rewrite_bytes,
+        "temp_bytes": temp_bytes,
+        "ambiguous_count": len(ambiguous),
+        "ambiguous": ambiguous[:50],
+    }
+
+
+def queue_priority_apply(settings=None) -> dict:
+    """Queue remux-only reorder jobs for existing censored files that need it.
+
+    Reuses a fresh preview result when available so applying to a large library
+    does not re-probe every file a second time; each queued job still probes
+    and validates its file before touching it.
+    """
+    settings = settings or config.load()
+    target = getattr(settings, "censored_audio_priority", "preserve")
+    if target == "preserve":
+        return {"priority": target, "queued": 0, "already_matching": 0,
+                "already_queued": 0, "ambiguous_count": 0}
+    media.set_clean_title(settings.track_title, settings.known_track_titles)
+    rows = db.cleaned_files()
+    open_paths = {p for p, st in db.job_paths().items() if st in ("queued", "running")}
+    key = _preview_key(settings, target, rows)
+    cached = None
+    with _preview_cache_lock:
+        if (_preview_cache.get("key") == key
+                and time.monotonic() - _preview_cache.get("at", 0.0) <= _PREVIEW_TTL_SECONDS):
+            cached = dict(_preview_cache)
+        _preview_cache.clear()
+    if cached is not None:
+        to_remux_rows = [r for r in cached["to_remux"] if r["path"] not in open_paths]
+        already_matching = cached["already_matching"]
+        already_queued = cached["already_queued"] + (len(cached["to_remux"]) - len(to_remux_rows))
+        ambiguous_count = cached["ambiguous_count"]
+    else:
+        to_remux, already_matching, already_queued, ambiguous = _inspect_for_priority(
+            rows, target, open_paths)
+        to_remux_rows = [r for r, _ in to_remux]
+        ambiguous_count = len(ambiguous)
+    queued = 0
+    for row in to_remux_rows:
+        if db.enqueue(kind=row["kind"], title=row["title"], subtitle=row["subtitle"],
+                      path=row["path"], source=row["source"], source_id=row["source_id"],
+                      action="reorder"):
+            queued += 1
+    return {
+        "priority": target,
+        "queued": queued,
+        "already_matching": already_matching,
+        "already_queued": already_queued,
+        "ambiguous_count": ambiguous_count,
+    }
 
 
 class Worker:

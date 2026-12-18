@@ -289,6 +289,62 @@ class Pipeline:
                 "message": f"removed the censored track · {freed / 1e6:.0f} MB back · "
                            f"{note}"}
 
+    # -- applying audio priority without re-listening ---------------------
+    def reorder(self, job_id: int, path: Path) -> dict:
+        """Remux an already-censored file so its censored audio track matches
+        the configured priority, without running Whisper or re-encoding."""
+        settings = self.settings
+        priority = getattr(settings, "censored_audio_priority", "preserve")
+        if priority == "preserve":
+            return {"status": "skipped",
+                    "message": "audio track priority is set to preserve existing behavior"}
+        if not path.exists():
+            raise FileNotFoundError(_missing(path))
+
+        self._stage(job_id, "probing", "reading the file")
+        original = media.probe(path)
+        ours = self._ours(original, path, job_id)
+        if not ours:
+            return {"status": "skipped",
+                    "message": "no Cens-arr audio track found in this file"}
+        if len(ours) > 1:
+            return {"status": "skipped",
+                    "message": "skipped: file has multiple Cens-arr audio tracks"}
+        cleaned_index = ours[0]
+        if media.matches_priority(original, priority, cleaned_index):
+            return {"status": "skipped",
+                    "message": "audio track priority already matches settings"}
+
+        needed = path.stat().st_size + 512 * 1024 * 1024
+        if media.free_space(path) < needed:
+            raise RuntimeError(
+                f"not enough free space beside {path.name}: needs about "
+                f"{needed / 1e9:.1f} GB")
+
+        _sweep_stale_work(path.parent)
+        work = Path(tempfile.mkdtemp(prefix="censarr-", dir=str(path.parent)))
+        try:
+            self._stage(job_id, "remuxing", "updating audio track priority")
+            candidate = work / f"remux{path.suffix}"
+            media.reorder_cleaned_track(
+                original, candidate, cleaned_index, priority,
+                progress=self._progress(job_id, "remuxing"))
+
+            self._stage(job_id, "verifying", "checking the new file")
+            media.verify_replacement(
+                original, candidate,
+                expected_audio=len(original.audio),
+                expect_cleaned=True,
+                expected_subtitles=len(original.subtitles),
+                expected_priority=priority)
+            media.swap_in(candidate, path, keep_backup=settings.keep_backup)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+        note = arr.refresh_for(settings, str(path), **self.item)
+        return {"status": "done", "muted": 0, "added_bytes": 0,
+                "message": f"updated audio track priority · {note}"}
+
     # -- the work ---------------------------------------------------------
     def run(self, job_id: int, path: Path, force: bool = False, title: str = "",
             more_subtitles=None) -> dict:
@@ -468,12 +524,15 @@ class Pipeline:
                     encoding="utf8")
                 sub_note += " · censored subtitles added"
             candidate = work / f"remux{path.suffix}"
+            priority = getattr(settings, "censored_audio_priority", "preserve")
             media.build_cleaned_file(
                 original, source, spans, candidate, title=settings.track_title,
+                language=media.cleaned_language(source),
                 fade=settings.fade, drop_audio=existing,
                 surround_bitrate=settings.bitrate_surround,
                 stereo_bitrate=settings.bitrate_stereo,
                 subtitles=masked_srt, drop_subtitles=old_subs,
+                priority=priority,
                 progress=self._progress(job_id, "muting"))
 
             self._stage(job_id, "verifying", "checking the new file")
@@ -481,7 +540,8 @@ class Pipeline:
                 original, candidate,
                 expected_audio=len(original.audio) + 1 - len(existing),
                 expected_subtitles=(len(original.subtitles) - len(old_subs)
-                                    + (1 if masked_srt else 0)))
+                                    + (1 if masked_srt else 0)),
+                expected_priority=priority)
             new_track = checked.cleaned_track
             added = (media.track_bytes(candidate, new_track.audio_index)
                      if new_track else 0)
@@ -693,6 +753,8 @@ def run_job(job_id: int, settings: config.Settings, cache_dir: Path,
         action = (job["action"] if "action" in keys else "clean") or "clean"
         if action == "remove":
             result = pipeline.remove(job_id, path)
+        elif action == "reorder":
+            result = pipeline.reorder(job_id, path)
         else:
             result = pipeline.run(
                 job_id, path, force=bool(job["force"]), title=job["title"],

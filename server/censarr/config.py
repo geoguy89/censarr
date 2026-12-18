@@ -135,6 +135,11 @@ class Settings:
     # cleaned under an older name is still recognised - otherwise renaming the
     # track would mean re-cleaning adds a second one and removing finds none.
     known_track_titles: list[str] = field(default_factory=list)
+    # Where the censored audio track sits in newly processed files:
+    #   preserve          - append after existing streams, not default (classic)
+    #   first             - place before original audio, keep existing defaults
+    #   first_and_default - place first and mark default (recommended for Plex)
+    censored_audio_priority: str = "preserve"
 
     # Plex is told to look again once a file changes, so the new track appears
     # without waiting for a scheduled scan.
