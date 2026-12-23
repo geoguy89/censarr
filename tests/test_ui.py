@@ -15,7 +15,7 @@ from censarr import auth, config, db
 pytestmark = pytest.mark.ui
 sync_api = pytest.importorskip("playwright.sync_api")
 
-VIEWS = ["home", "shows", "movies", "upcoming", "queue", "cleaned", "settings"]
+VIEWS = ["home", "shows", "movies", "audiobooks", "upcoming", "queue", "cleaned", "settings"]
 DESKTOP = {"width": 1366, "height": 900}
 PHONE = {"width": 390, "height": 844}
 
@@ -702,3 +702,120 @@ def test_the_app_is_installable(browser, demo):
         assert {"192x192", "512x512"} <= sizes
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("size", ["desk", "phone"])
+def test_audiobooks_multipart_and_snapshot_confirmation(request, size, demo, tmp_path):
+    p = request.getfixturevalue(size)
+    root = tmp_path.resolve() / "audiobooks"
+    folder = root / "A Very Long Audiobook Title — Multipart Edition"
+    folder.mkdir(parents=True)
+    (folder / "Chapter 10.m4b").write_bytes(b"sample")
+    (folder / "Chapter 2.m4b").write_bytes(b"sample")
+    demo.configure(chaptarr=config.ArrConfig(enabled=True), audiobook_discovery="folders",
+                   audiobook_roots=[str(root)])
+    page = p.go("audiobooks")
+    page.locator("#book-status", has_text="1 book").wait_for()
+    assert page.locator(".book-group").count() == 1
+    page.locator(".book-group summary").click()
+    assert page.locator(".book-group .row .title").all_text_contents() == ["Chapter 2.m4b", "Chapter 10.m4b"]
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    requests = []
+    def capture(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(json={"queued": 2, "ids": [1, 2], "skipped": 0})
+    page.route("**/api/audiobooks/jobs", capture)
+    page.get_by_role("button", name="Censor all", exact=True).click()
+    assert "2 files" in page.locator("#ask-body").inner_text()
+    page.locator("#ask").get_by_role("button", name="Continue").click()
+    page.locator(".toast", has_text="2 audiobook jobs queued").wait_for()
+    assert requests[0]["all"] is True
+    assert requests[0]["confirm"] == "MODIFY AUDIOBOOKS"
+    assert len(requests[0]["selection"]) == 2
+    assert all(len(token) == 64 for token in requests[0]["selection"].values())
+    assert p.errors == []
+
+
+def test_audiobook_ui_disabled_and_failed_discovery(desk, demo):
+    page = desk.go("audiobooks")
+    assert page.get_by_role("button", name="Censor all", exact=True).is_disabled()
+    demo.configure(chaptarr=config.ArrConfig(enabled=True), audiobook_roots=["/audiobooks"])
+    page.route("**/api/audiobooks", lambda r: r.fulfill(status=502, json={"detail":"Chaptarr unavailable"}))
+    page.reload()
+    page.locator("#book-status", has_text="Chaptarr unavailable").wait_for()
+    assert page.get_by_role("button", name="Scan all", exact=True).is_disabled()
+    assert page.get_by_role("button", name="Censor all", exact=True).is_disabled()
+    assert page.locator("#audiobook-config").get_attribute("open") is not None
+
+
+def _one_book(demo, tmp_path):
+    root = tmp_path.resolve() / "audiobooks"
+    (root / "Story").mkdir(parents=True)
+    path = root / "Story" / "Story.m4b"
+    path.write_bytes(b"sample")
+    demo.configure(chaptarr=config.ArrConfig(enabled=True), audiobook_discovery="folders",
+                   audiobook_roots=[str(root)])
+    return path
+
+
+def test_leaving_unsaved_audiobook_settings_asks_first(desk, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    page = desk.go("audiobooks")
+    page.locator("#book-status", has_text="1 book").wait_for()
+    page.locator("#audiobook-config > summary").click()
+    page.locator("#book-retention").fill("45")
+    page.locator(".sidebar [data-nav=queue]").click()
+    page.locator("#ask", has_text="Leave without saving?").wait_for()
+    page.keyboard.press("Escape")
+    page.wait_for_url("**/#/audiobooks")
+    assert page.locator("#book-retention").input_value() == "45"
+    page.locator(".sidebar [data-nav=queue]").click()
+    page.locator("#ask").get_by_role("button", name="Save").click()
+    page.locator("#view-queue h1").wait_for()
+    assert config.load().audiobook_backup_days == 45
+    assert desk.errors == []
+
+
+def test_audiobook_list_follows_the_queue(desk, demo, tmp_path):
+    path = _one_book(demo, tmp_path)
+    page = desk.go("audiobooks")
+    page.locator("#book-status", has_text="1 book").wait_for()
+    page.locator(".book-group summary").click()
+    row = page.locator(".book-group .row")
+    row.get_by_role("button", name="Scan", exact=True).click()
+    row.locator(".sub", has_text="queued").wait_for()
+    job = next(j for j in db.recent(500) if j["path"] == str(path))
+    db.update(job["id"], status="running")
+    row.locator(".sub", has_text="running").wait_for(timeout=8000)
+    db.update(job["id"], status="cancelled")
+    row.get_by_role("button", name="Censor", exact=True).wait_for(timeout=20000)
+    assert "cancelled" in row.locator(".sub").first.text_content()
+    assert page.locator(".book-group").get_attribute("open") is not None
+    row.get_by_role("button", name="Job details").click()
+    page.get_by_text("The job stopped before listening finished.").wait_for()
+    assert desk.errors == []
+
+
+def test_audiobook_job_that_finishes_before_a_poll_is_noticed(desk, demo, tmp_path):
+    path = _one_book(demo, tmp_path)
+    job = db.enqueue("audiobook", "Story", str(path), action="scan")
+    page = desk.go("audiobooks")
+    # The list was read with the job queued; no poll has seen it since.
+    page.evaluate("bookActiveJobs = new Set()")
+    db.update(job, status="done")
+    page.locator(".book-group summary").click()
+    page.get_by_role("button", name="Censor", exact=True).wait_for(timeout=20000)
+    assert desk.errors == []
+
+
+def test_audiobook_page_says_scans_take_a_long_time(phone, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    page = phone.go("audiobooks")
+    page.locator("#book-status", has_text="1 book").wait_for()
+    assert "take a long time" in page.locator("#book-time-note").inner_text()
+    page.get_by_role("button", name="Scan all", exact=True).click()
+    assert "several hours" in page.locator("#ask-body").inner_text()
+    page.locator("#ask").get_by_role("button", name="Continue").click()
+    page.locator("#toasts", has_text="can take hours").wait_for()
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    assert phone.errors == []

@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=6">
+<link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -96,6 +96,7 @@
       <li><a href="#/home" data-nav="home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></a></li>
       <li><a href="#/shows" data-nav="shows"><svg class="i"><use href="#i-tv"/></svg><span>Shows</span></a></li>
       <li><a href="#/movies" data-nav="movies"><svg class="i"><use href="#i-film"/></svg><span>Movies</span></a></li>
+      <li class="secondary"><a href="#/audiobooks" data-nav="audiobooks"><svg class="i"><use href="#i-queue"/></svg><span>Audiobooks</span></a></li>
       <li class="secondary" id="nav-upcoming"><a href="#/upcoming" data-nav="upcoming"><svg class="i"><use href="#i-calendar"/></svg><span>Upcoming</span></a></li>
       <li><a href="#/queue" data-nav="queue"><svg class="i"><use href="#i-queue"/></svg><span>Queue</span><span class="count" id="queue-count" aria-label="waiting"></span></a></li>
       <li class="secondary"><a href="#/cleaned" data-nav="cleaned"><svg class="i"><use href="#i-done"/></svg><span>Censored</span><span class="count subtle" id="cleaned-count"></span></a></li>
@@ -164,6 +165,60 @@
         <span id="show-count" class="muted count-note" aria-live="polite"></span>
       </div>
       <div id="show-grid"></div>
+    </section>
+
+    <section class="view" id="view-audiobooks" data-title="Audiobooks" hidden>
+      <header class="page-head"><h1 tabindex="-1">Audiobooks</h1></header>
+      <details class="panel book-config" id="audiobook-config" open>
+        <summary><strong>Library settings</strong><span class="muted" id="book-config-summary"></span></summary>
+        <form id="audiobook-form">
+          <div class="fields two">
+            <div class="field"><label for="book-discovery">Library source</label>
+              <select id="book-discovery">
+                <option value="chaptarr">Chaptarr (managed files only)</option>
+                <option value="folders">Approved folders (direct scan)</option>
+              </select>
+              <p class="hint" id="book-source-hint">Uses Chaptarr's managed file catalog.</p>
+            </div>
+            <div class="field"><label for="book-retention">Original backup retention (days)</label>
+              <input id="book-retention" type="number" min="-1" max="3650" value="30" required>
+              <p class="hint">-1 keeps backups indefinitely; 0 discards after verified replacement.</p>
+            </div>
+          </div>
+          <div class="fields two" id="book-connection">
+            <div class="field"><label for="book-url">Chaptarr URL</label><input id="book-url" type="url" placeholder="http://chaptarr:8789"></div>
+            <div class="field"><label for="book-key">API key</label><input id="book-key" type="password" autocomplete="off"></div>
+          </div>
+          <div class="fields">
+            <div class="field"><label for="book-roots">Approved audiobook roots</label>
+              <textarea id="book-roots" rows="2" placeholder="/audiobooks"></textarea>
+              <p class="hint">One absolute container path per line. Original files are replaced at these paths; backups live outside the library.</p>
+            </div>
+            <label class="switch"><input id="book-enabled" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span> Enable audiobooks</label>
+            <label class="switch"><input id="book-auto" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span> Automatically censor existing and new files</label>
+            <p class="hint">Leave automatic censorship off until a single audiobook has been tested. Turning it off does not cancel jobs already queued.</p>
+          </div>
+          <div class="test-row"><button type="button" class="btn secondary" id="book-test">Check connection and folders</button>
+          <button class="btn primary" type="submit" id="book-save">Save settings</button></div>
+          <div id="book-check-result" class="test-result" role="status"></div>
+        </form>
+      </details>
+      <div class="book-toolbar">
+        <div class="actions">
+          <button type="button" class="btn secondary" id="book-refresh">Refresh library</button>
+          <button type="button" class="btn secondary" id="book-scan-all" disabled>Scan all</button>
+          <button type="button" class="btn" id="book-clean-all" disabled>Censor all</button>
+        </div>
+        <p class="hint" id="book-time-note"><strong>Audiobooks take a long time.</strong> Cens-arr listens to every minute, and most books run for many hours. Expect a couple of hours or more for a 10-hour book with a graphics card, and much longer without one. Jobs run one at a time and share the queue with your shows and movies. You can close this page while they run. Censoring a file you have already scanned is quicker, because it reuses what the scan heard.</p>
+        <div class="fields two">
+          <div class="field"><label for="book-search">Search books and files</label>
+            <input type="search" id="book-search" placeholder="Title, file, or folder"></div>
+          <div class="field"><label for="book-filter">Status</label>
+            <select id="book-filter"><option value="all">All</option><option value="uncensored">Uncensored</option><option value="censored">Censored</option><option value="attention">Needs attention</option></select></div>
+        </div>
+      </div>
+      <p id="book-status" role="status"></p>
+      <div id="book-list" class="rows"></div>
     </section>
 
     <!-- ============================================================== movies -->
@@ -786,6 +841,7 @@
 <!-- The overflow of the phone's bottom bar. -->
 <dialog id="more-sheet" class="menu-sheet" aria-label="More">
   <ul>
+    <li><a href="#/audiobooks" data-nav="audiobooks"><svg class="i"><use href="#i-queue"/></svg>Audiobooks</a></li>
     <li><a href="#/upcoming" data-nav="upcoming" id="more-upcoming"><svg class="i"><use href="#i-calendar"/></svg>Upcoming</a></li>
     <li><a href="#/cleaned" data-nav="cleaned"><svg class="i"><use href="#i-done"/></svg>Censored<span class="count subtle" id="more-cleaned-count"></span></a></li>
     <li><a href="#/settings" data-nav="settings"><svg class="i"><use href="#i-settings"/></svg>Settings<span class="dot" id="more-settings-dot" hidden></span></a></li>
@@ -796,6 +852,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=11"></script>
+<script src="/static/app.js?v=16"></script>
 </body>
 </html>

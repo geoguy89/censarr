@@ -318,7 +318,7 @@ function posterCard(item, kind, index) {
    Routing
    ====================================================================== */
 
-const VIEWS = ['home', 'shows', 'movies', 'upcoming', 'queue', 'cleaned', 'settings'];
+const VIEWS = ['home', 'shows', 'movies', 'audiobooks', 'upcoming', 'queue', 'cleaned', 'settings'];
 let settingsDirty = false;
 let restoringHash = false;
 let firstRoute = true;
@@ -348,6 +348,18 @@ async function route() {
     }
   }
 
+  if (leaving === 'audiobooks' && view !== 'audiobooks' && bookDirty) {
+    const answer = await ask('Leave without saving?',
+      'Your changes to the audiobook library settings have not been saved.',
+      [{ label: 'Discard changes', value: 'discard' }, { label: 'Save', value: 'save', primary: true }]);
+    if (answer !== 'discard' && !(answer === 'save' && await saveBookSettings())) {
+      // Back may already have returned here while the question was open.
+      if (parseHash().view !== 'audiobooks') { restoringHash = true; location.hash = '#/audiobooks'; }
+      return;
+    }
+    bookDirty = false;
+  }
+
   state.view = view;
   $$('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
   $$('[data-nav]').forEach((a) => {
@@ -367,6 +379,7 @@ async function route() {
   if (view === 'home') loadHome();
   if (view === 'shows' && !state.shows) loadShows();
   if (view === 'movies' && !state.movies) loadMovies();
+  if (view === 'audiobooks' && !(leaving === 'audiobooks' && bookDirty)) loadAudiobooks();
   if (view === 'upcoming') loadCalendar();
   if (view === 'queue') renderQueue();
   if (view === 'cleaned') loadCleaned();
@@ -518,6 +531,7 @@ async function poll() {
   renderSideStatus();
   if (state.view === 'queue') renderQueue();
   if (state.view === 'home') renderHomeNow();
+  if (state.view === 'audiobooks') followBookJobs(data.items);
 }
 
 function runningJob() {
@@ -1325,17 +1339,20 @@ function renderJob() {
   $('#sheet-sub').textContent = job.subtitle || '';
   const busy = ['queued', 'running'].includes(job.status);
   $('#sheet-actions').innerHTML = `${badge(job.status)}
-    ${!busy && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn sm" data-action="job-again">Censor again</button>` : ''}
+    ${!busy && (job.kind === 'audiobook' ? !!job.audiobook_revision && job.status === 'done' : (job.action || 'clean') === 'clean') ? `<button type="button" class="btn sm" data-action="job-again">Censor again</button>` : ''}
     ${['failed', 'cancelled'].includes(job.status) ? `<button type="button" class="btn secondary sm" data-action="retry" data-id="${job.id}">Retry</button>` : ''}
     ${busy ? `<button type="button" class="btn ghost sm" data-action="cancel-job" data-id="${job.id}">Cancel</button>` : ''}
-    ${job.status === 'done' && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn ghost sm" data-action="job-remove">Remove the censored track</button>` : ''}`;
+    ${job.kind !== 'audiobook' && job.status === 'done' && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn ghost sm" data-action="job-remove">Remove the censored track</button>` : ''}`;
 
+  const heard = ['done', 'skipped'].includes(job.status)
+    && (job.kind !== 'audiobook' || (!!job.audiobook_revision && job.action !== 'restore'));
   const left = detections.filter((d) => !d.muted);
   const message = job.status === 'failed'
     ? `<div class="alert error" role="alert">${icon('alert')}<div class="grow"><strong>This job failed</strong>${esc(job.message)}</div></div>`
     : (job.message ? `<p class="muted">${esc(job.message)}</p>` : '');
+  const scanOnly = job.kind === 'audiobook' && job.action === 'scan';
   const meta = `<div class="job-meta">
-    <div><b>${job.muted || 0}</b><span>muted</span></div>
+    <div><b>${job.muted || 0}</b><span>${scanOnly ? 'matched (not muted)' : 'muted'}</span></div>
     ${left.length ? `<div><b>${left.length}</b><span>found but left in</span></div>` : ''}
     ${job.added_bytes ? `<div><b>${size(job.added_bytes)}</b><span>censored track</span></div>` : ''}
     ${job.duration ? `<div><b>${stamp(job.duration)}</b><span>long</span></div>` : ''}
@@ -1400,7 +1417,7 @@ function renderJob() {
         : '';
     return `<div class="detection${d.fixed || d.override ? ' fixed' : ''}${check ? ' check' : ''}">
       <span class="at">${stamp(d.start)}</span>
-      <div><div class="word">${esc(d.text)} ${d.muted ? '<span class="badge done">Muted</span>' : '<span class="badge">Left in</span>'}${
+      <div><div class="word">${esc(d.text)} ${d.muted ? `<span class="badge done">${scanOnly ? 'Would mute' : 'Muted'}</span>` : '<span class="badge">Left in</span>'}${
           check ? ' <span class="badge queued">Worth a listen</span>' : ''}</div>
         <div class="reason">${esc([categoryName(d.category), d.reason].filter(Boolean).join(' · '))}</div>
         ${evidence.length ? `<div class="reason">${evidence.join(' · ')}</div>` : ''}
@@ -1416,13 +1433,15 @@ function renderJob() {
   const review = toCheck ? `<div class="alert warn">${icon('alert')}<div class="grow">
       <strong>${plural(toCheck, 'word')} worth a listen</strong>
       Whisper was unsure of ${toCheck === 1 ? 'it' : 'them'}, or the subtitles say something else there.
-      ${toCheck === 1 ? 'It is' : 'They are'} still muted. If one is wrong, choose <strong>That was wrong → Leave this one in</strong>, then censor again once you have been through them.</div></div>` : '';
+      ${scanOnly ? 'The scan did not change the audio.' : (toCheck === 1 ? 'It is still muted.' : 'They are still muted.')} If one is wrong, choose <strong>That was wrong → Leave this one in</strong>, then censor again once you have been through them.</div></div>` : '';
   $('#sheet-body').innerHTML = `${message}${banner}${review}${meta}
     <h3 style="font-size:1rem">What was found</h3>
     <p class="muted small">Every word matched, where it was, and why. If one is wrong, say so: for that moment only, or for the word from now on.</p>
     ${detections.length ? `<div class="detections">${rows}</div>`
-      : empty({ icon: 'check', title: job.status === 'failed' ? 'Nothing recorded' : 'Nothing found',
-        text: job.status === 'failed' ? 'The job stopped before listening finished.' : 'No listed word was heard in this file.' })}`;
+      : empty({ icon: 'check', title: heard ? 'Nothing found' : 'Nothing recorded',
+        text: heard ? 'No listed word was heard in this file.'
+          : busy ? 'This job has not finished listening yet.'
+            : ['done', 'skipped'].includes(job.status) ? 'This job did not need to listen to the file.' : 'The job stopped before listening finished.' })}`;
 }
 
 /* A decision for one moment that this job did not follow yet. */
@@ -1478,6 +1497,9 @@ ACTIONS.correct = async (el) => {
 
 ACTIONS['job-again'] = async () => {
   const job = state.sheet.job;
+  if (job.kind === 'audiobook') {
+    if (await requeueBook(job)) closeSheet(); return;
+  }
   await queue([{ kind: job.kind, title: job.title, subtitle: job.subtitle, path: job.path,
     source: job.source, source_id: job.source_id, force: true }]);
   closeSheet();
@@ -1639,7 +1661,7 @@ function renderQueue() {
           data-key="show-${j.id}" title="Select every queued episode of this show">${esc(j.title)}</button>
           <span class="muted">${esc(j.subtitle || '')}</span></div>
         <div class="sub">${i === 0 && !runningJob() ? 'Next up' : `#${i + 1} in line`}${
-          j.action === 'remove' ? ' · removing the censored track'
+          j.kind === 'audiobook' ? ' · '+({scan:'read-only scan',clean:'censor audiobook',recensor:'re-censor audiobook',restore:'restore original'}[j.action] || 'audiobook') : j.action === 'remove' ? ' · removing the censored track'
             : j.action === 'reorder' ? ' · updating audio priority' : ''}${j.force ? ' · censoring again' : ''}${
           j.message && j.message !== 'retrying' ? ` · ${esc(j.message)}` : ''}</div>
       </div>
@@ -1722,6 +1744,7 @@ ACTIONS.move = async (el) => {
 ACTIONS['cancel-job'] = async (el) => {
   await api(`/api/jobs/${el.dataset.id}`, { method: 'DELETE' });
   toast('Cancelled');
+  if (state.view === 'audiobooks') bookStale = true;
   await poll();
   if (state.sheet?.kind === 'job') openJob(state.sheet.id);
 };
@@ -1992,7 +2015,7 @@ form.addEventListener('change', (e) => {
   markDirty();
 });
 form.addEventListener('input', (e) => { if (e.target.getAttribute('aria-invalid')) clearError(e.target.name); });
-window.addEventListener('beforeunload', (e) => { if (settingsDirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (settingsDirty || bookDirty) { e.preventDefault(); e.returnValue = ''; } });
 
 async function loadSettings({ fill = true, force = false } = {}) {
   if (state.settings && !force && form._filled) return state.settings;
@@ -2686,3 +2709,307 @@ async function boot({ signedIn = false } = {}) {
 }
 
 boot();
+
+/* Audiobooks: grouped catalog, explicit snapshot selections and shared queue. */
+let bookItems = [];
+let bookLimit = 50;
+let bookReady = false;
+let bookLoading = false;
+let bookSubmitting = false;
+let bookDirty = false;
+let bookSaved = null;
+let bookRequest = 0;
+const bookExpanded = new Set();
+// A finished job changes a file's state, so the list is read again - quietly,
+// and not more often than this, because Chaptarr can be slow to answer.
+const BOOK_SYNC_MS = 10000;
+let bookActiveJobs = new Set();
+let bookStale = false;
+let bookSyncing = false;
+let bookSyncedAt = 0;
+const bookLabels = { unscanned:'Unscanned', scanned:'Scanned', censored:'Censored',
+  restored:'Restored', changed:'File changed', missing:'File unavailable',
+  'review required':'Review required', 'recovery required':'Recovery required' };
+
+function bookControls() {
+  const locked = bookLoading || bookSubmitting || bookDirty || !bookReady;
+  $('#book-refresh').disabled = bookLoading || bookSubmitting || bookDirty;
+  $('#book-scan-all').disabled = locked || !bookItems.some(b => b.actions.includes('scan'));
+  $('#book-clean-all').disabled = locked || !bookItems.some(b => b.actions.includes('clean'));
+  for (const button of $$('#book-list [data-book-action]')) button.disabled = locked;
+}
+function bookSourceHint() {
+  const folders = $('#book-discovery').value === 'folders';
+  $('#book-connection').hidden = folders;
+  $('#book-source-hint').textContent = folders
+    ? 'Scans every supported audio file in approved folders, including files not indexed by Chaptarr.'
+    : 'Uses only files managed by Chaptarr. The same library paths must be mounted in Cens-arr.';
+  $('#book-test').textContent = folders ? 'Check folders' : 'Check connection and folders';
+}
+function bookSettingsPayload() {
+  return { chaptarr:{url:$('#book-url').value, api_key:$('#book-key').value, enabled:$('#book-enabled').checked},
+    audiobook_discovery:$('#book-discovery').value,
+    audiobook_roots:$('#book-roots').value.split('\n').map(s=>s.trim()).filter(Boolean),
+    audiobook_auto:$('#book-auto').checked, audiobook_backup_days:Number($('#book-retention').value) };
+}
+async function loadAudiobooks() {
+  const request = ++bookRequest;
+  bookReady = false; bookLoading = true; bookDirty = false; bookControls();
+  $('#book-status').textContent = 'Loading audiobook settings…';
+  try {
+    const settings = await api('/api/settings');
+    if (request !== bookRequest) return;
+    $('#book-url').value = settings.chaptarr.url;
+    $('#book-key').value = settings.chaptarr.api_key;
+    $('#book-enabled').checked = settings.chaptarr.enabled;
+    $('#book-discovery').value = settings.audiobook_discovery || 'chaptarr';
+    $('#book-auto').checked = settings.audiobook_auto;
+    $('#book-roots').value = settings.audiobook_roots.join('\n');
+    $('#book-retention').value = settings.audiobook_backup_days;
+    bookSaved = bookSettingsPayload();
+    bookSourceHint();
+    $('#book-config-summary').textContent = settings.chaptarr.enabled
+      ? (settings.audiobook_discovery === 'folders' ? 'Approved folders' : 'Chaptarr') : 'Disabled';
+    $('#audiobook-config').open = !settings.chaptarr.enabled;
+    await refreshBooks();
+  } catch (err) {
+    if (request !== bookRequest) return;
+    bookItems = []; bookReady = false; renderBooks();
+    $('#book-status').textContent = err.message;
+  } finally {
+    if (request === bookRequest) { bookLoading = false; bookControls(); }
+  }
+}
+async function refreshBooks({ fresh = false } = {}) {
+  const request = ++bookRequest;
+  bookReady = false; bookLoading = true; bookControls();
+  $('#book-status').textContent = 'Loading audiobook files… A large Chaptarr library can take a minute.';
+  try {
+    const data = await api(fresh ? '/api/audiobooks?refresh=true' : '/api/audiobooks');
+    if (request !== bookRequest) return;
+    bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
+    bookLimit = 50;
+    bookReady = data.enabled;
+    renderBooks();
+    if (!data.enabled) $('#book-status').textContent = 'Enable and configure an audiobook library to browse files.';
+    else if (!bookItems.length) $('#book-status').textContent = 'No supported audiobook files found. Check the approved roots and Docker mounts.';
+  } catch (err) {
+    if (request !== bookRequest) return;
+    bookItems = []; renderBooks(); $('#book-status').textContent = err.message;
+    $('#audiobook-config').open = true;
+  } finally {
+    if (request === bookRequest) { bookLoading = false; bookControls(); }
+  }
+}
+/* Keep the list in step with the queue while it is on screen. */
+function followBookJobs(jobs) {
+  const active = jobs.filter(j => j.kind === 'audiobook' && ['queued','running'].includes(j.status));
+  const ids = new Set(active.map(j => j.id));
+  // A quick job can finish before any poll sees it. A row whose job is gone
+  // says so too, unless the answer was cut short at its limit of 100.
+  const gone = jobs.length < 100 && bookItems.some(b =>
+    ['queued','running'].includes(b.job?.status) && !ids.has(b.job.id));
+  if (gone || [...bookActiveJobs].some(id => !ids.has(id))) bookStale = true;
+  bookActiveJobs = ids;
+  const byPath = new Map(active.map(j => [j.path,j]));
+  let changed = false;
+  const next = bookItems.map(b => {
+    const job = byPath.get(b.path);
+    if (!job || (b.job?.id === job.id && b.job.status === job.status)) return b;
+    changed = true;
+    return {...b, job:{id:job.id,status:job.status,muted:job.muted,action:job.action}, actions:[]};
+  });
+  if (changed && bookReady && !bookLoading) { bookItems = next; renderBooks(); }
+  return syncBooks();
+}
+async function syncBooks() {
+  const blocked = () => bookLoading || bookSubmitting || bookDirty || !bookReady;
+  if (!bookStale || bookSyncing || blocked() || Date.now() - bookSyncedAt < BOOK_SYNC_MS) return;
+  const request = bookRequest;
+  bookSyncing = true; bookStale = false;
+  try {
+    const data = await api('/api/audiobooks');
+    if (request !== bookRequest) return;      // a full reload overtook this one
+    if (blocked()) { bookStale = true; return; }
+    bookReady = data.enabled;
+    bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
+    renderBooks();
+  } catch (err) {
+    if (request === bookRequest) $('#book-status').textContent = `Could not update the list: ${err.message}. Use Refresh library.`;
+  } finally { bookSyncing = false; bookSyncedAt = Date.now(); }
+}
+function bookGroups(items) {
+  const groups = new Map();
+  for (const b of items) {
+    const key = b.group || b.id;
+    if (!groups.has(key)) groups.set(key, {key, title:b.title, files:[]});
+    groups.get(key).files.push(b);
+  }
+  const natural = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
+  for (const g of groups.values()) g.files.sort((a,b) => natural.compare(a.name,b.name));
+  return [...groups.values()].sort((a,b) => natural.compare(a.title,b.title));
+}
+function filteredBooks() {
+  const text = $('#book-search').value.trim().toLowerCase();
+  const status = $('#book-filter').value;
+  return bookItems.filter(b => {
+    if (text && ![b.title,b.name,b.path].join(' ').toLowerCase().includes(text)) return false;
+    if (status === 'uncensored') return ['unscanned','scanned','changed','restored'].includes(b.status);
+    if (status === 'censored') return b.status === 'censored';
+    if (status === 'attention') return ['missing','review required','recovery required','changed'].includes(b.status)
+      || ['failed','cancelled'].includes(b.job?.status) || (b.status === 'censored' && !b.can_restore);
+    return true;
+  });
+}
+function bookButton(action, id, label, group=false) {
+  const cls = action === 'clean' || action === 'recensor' ? 'btn sm' : 'btn secondary sm';
+  return `<button type="button" class="${cls}" data-book-action="${action}" ${group ? 'data-book-group' : 'data-book-id'}="${esc(id)}">${esc(label)}</button>`;
+}
+function renderBooks() {
+  const matches = filteredBooks();
+  const groups = bookGroups(matches);
+  $('#book-list').innerHTML = groups.slice(0,bookLimit).map(g => {
+    const counts = [plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0)),
+      `${g.files.filter(b=>b.status==='censored').length} censored`].filter(Boolean);
+    const any = a => g.files.some(b => b.actions.includes(a));
+    const groupActions = g.files.length > 1
+      ? `<div class="actions">${any('scan') ? bookButton('scan',g.key,'Scan shown files',true) : ''}
+        ${any('clean') ? bookButton('clean',g.key,'Censor shown files',true) : ''}</div>` : '';
+    return `<details class="book-group" data-group="${esc(g.key)}" ${bookExpanded.has(g.key) ? 'open' : ''}>
+      <summary><strong>${esc(g.title)}</strong><span class="sub">${esc(counts.join(' · '))}</span></summary>
+      ${groupActions}
+      ${g.files.map(b=>`<div class="row"><div class="grow"><div class="title">${esc(b.name)}</div>
+        <div class="sub">${esc([bookLabels[b.status] || b.status,size(b.size),b.job?.status,
+          b.status === 'scanned' ? plural(b.scan_hits,'word')+' found' : '',
+          b.status === 'censored' && !b.can_restore ? 'Original backup unavailable' : '',
+          b.available && b.writable === false ? 'Read-only · scan only' : ''].filter(Boolean).join(' · '))}</div>
+        ${b.error ? `<div class="sub book-problem">${esc(b.error)}</div>` : ''}
+      </div><div class="actions">
+        ${b.actions.includes('scan') ? bookButton('scan',b.id,'Scan') : ''}
+        ${b.actions.includes('clean') ? bookButton('clean',b.id,'Censor') : ''}
+        ${b.actions.includes('recensor') ? bookButton('recensor',b.id,'Re-censor') : ''}
+        ${b.actions.includes('restore') ? bookButton('restore',b.id,'Restore original') : ''}
+        ${b.job ? `<button type="button" class="btn ghost sm" data-book-review="${b.job.id}">Job details</button>` : ''}
+      </div></div>`).join('')}
+    </details>`;
+  }).join('') + (groups.length > bookLimit ? '<button type="button" class="btn secondary" id="book-more">Show more</button>' : '');
+  if (bookReady && bookItems.length) {
+    const totalGroups = bookGroups(bookItems).length;
+    $('#book-status').textContent = `${plural(groups.length,'book')} · ${plural(matches.length,'file')}${matches.length !== bookItems.length ? ` (of ${totalGroups} books, ${bookItems.length} files)` : ''}`;
+  }
+  bookControls();
+}
+function bookTimeWarning(count) {
+  return count === 1
+    ? 'Listening to a full audiobook can take several hours.'
+    : 'Each file is listened to in full, one at a time. Whole books can take several hours each, so a large batch can take days or weeks.';
+}
+async function queueBooks(action, ids, all = false, supplied = null) {
+  if (bookSubmitting || (!supplied && (!bookReady || bookLoading || bookDirty))) return false;
+  const candidates = supplied || bookItems.filter(b => all || ids.includes(b.id));
+  const chosen = candidates.filter(b => b.actions.includes(action));
+  if (!chosen.length) { toast('No eligible audiobook files for this action'); return false; }
+  // Snapshot exactly what was selected and confirmed; newly imported files
+  // must never be included in a destructive request silently.
+  const selection = Object.fromEntries(chosen.map(b => [b.id,b.selection_token]));
+  bookSubmitting = true; bookControls();
+  try {
+    if (action !== 'scan' || all || chosen.length > 20) {
+      const title = action === 'restore' ? 'Restore original audiobook?' : action === 'scan' ? 'Scan audiobook files?' : 'Modify audiobook files?';
+      const body = action === 'scan'
+        ? `Queue ${plural(chosen.length,'file')} for a read-only scan? ${bookTimeWarning(chosen.length)}`
+        : `${plural(chosen.length,'file')} will be replaced at their existing paths. Originals are retained according to your backup policy.${action === 'restore' ? '' : ' '+bookTimeWarning(chosen.length)}`;
+      const ok = await ask(title,body,[{label:'Continue',value:'yes',primary:true}],{danger:action!=='scan'});
+      if (ok !== 'yes') return false;
+    }
+    const data = await api('/api/audiobooks/jobs', {method:'POST', body:{action,
+      ids:chosen.map(b=>b.id), all, selection, confirm:all && action !== 'scan' ? 'MODIFY AUDIOBOOKS' : ''}});
+    toast(plural(data.queued,'audiobook job')+' queued'+(data.skipped ? ` · ${data.skipped} skipped` : '')
+      +(data.queued && action !== 'restore' ? '. Long books can take hours; follow it in Queue.' : ''));
+    if (state.view === 'audiobooks') await refreshBooks();
+    poll();
+    return Boolean(data.queued);
+  } catch (err) {
+    toast(err.message,{error:true});
+    if (err.status === 409 && state.view === 'audiobooks') await refreshBooks();
+    return false;
+  } finally { bookSubmitting = false; bookControls(); }
+}
+async function requeueBook(job) {
+  try {
+    const data = await api('/api/audiobooks');
+    const item = data.items.find(b => b.id === job.source_id && b.path === job.path && b.source === job.source);
+    if (!item || !job.audiobook_revision || item.original_revision !== job.audiobook_revision) {
+      toast('This job refers to a different or unavailable revision. Select the current file from Audiobooks.',{error:true});
+      return false;
+    }
+    const action = item.status === 'censored' ? 'recensor' : 'clean';
+    return queueBooks(action,[item.id],false,[item]);
+  } catch(err) { toast(err.message,{error:true}); return false; }
+}
+$('#audiobook-form').addEventListener('input', () => {
+  bookDirty = true; bookSourceHint(); bookControls();
+  $('#book-status').textContent = 'Save settings before queueing audiobook files.';
+  $('#book-check-result').textContent = '';
+});
+async function saveBookSettings() {
+  if (!$('#audiobook-form').reportValidity()) return false;
+  const payload = bookSettingsPayload();
+  const enablingAuto = payload.chaptarr.enabled && payload.audiobook_auto && (!bookSaved?.audiobook_auto || !bookSaved?.chaptarr.enabled);
+  const discard = payload.audiobook_backup_days === 0 && bookSaved?.audiobook_backup_days !== 0;
+  if (enablingAuto || discard) {
+    if (await ask('Confirm audiobook policy',[
+      enablingAuto ? 'Automatic processing includes existing and new files across all approved roots.' : '',
+      discard ? 'Original backups will be discarded after verified replacement. Restoration will not be possible.' : ''
+    ].filter(Boolean).join(' '),[{label:'Save policy',value:'yes',primary:true}],{danger:true}) !== 'yes') return false;
+  }
+  setBusy($('#book-save'),true);
+  try {
+    await api('/api/settings',{method:'PUT',body:payload});
+    toast('Audiobook settings saved');
+    return true;
+  } catch(err) { toast(err.message,{error:true}); return false; }
+  finally { setBusy($('#book-save'),false); }
+}
+$('#audiobook-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (await saveBookSettings()) await loadAudiobooks();
+});
+$('#book-test').addEventListener('click',async () => {
+  const p = bookSettingsPayload();
+  const result = $('#book-check-result');
+  setBusy($('#book-test'),true); result.textContent = 'Checking…';
+  try {
+    const data = await api('/api/audiobooks/check',{method:'POST',body:{
+      roots:p.audiobook_roots, discovery:p.audiobook_discovery, url:p.chaptarr.url, api_key:p.chaptarr.api_key}});
+    result.textContent = [data.chaptarr ? `Connected to ${data.chaptarr.app} ${data.chaptarr.version}` : '',
+      data.api_error || '', data.ok ? (data.write_ready ? 'Ready for scan or write' : 'Ready for read-only scans; writing disabled') : '', ...(data.chaptarr_roots || []).map(r=>`Chaptarr root: ${r.path}`),
+      ...data.roots.map(r=>`${r.path}: ${!r.readable ? 'missing or unreadable' : r.writable ? 'read/write' : 'read-only (scan only)'}`)].filter(Boolean).join('\n');
+    result.className = 'test-result '+(data.ok ? 'good' : 'bad');
+  } catch(err) { result.textContent = err.message; result.className = 'test-result bad'; }
+  finally { setBusy($('#book-test'),false); }
+});
+$('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
+for (const id of ['book-search','book-filter']) {
+  $('#'+id).addEventListener('input',()=>{bookLimit=50;renderBooks();});
+}
+$('#book-list').addEventListener('toggle', event=>{
+  const el=event.target;
+  if (el.matches('details[data-group]')) {
+    if(el.open) bookExpanded.add(el.dataset.group); else bookExpanded.delete(el.dataset.group);
+  }
+},true);
+$('#book-list').addEventListener('click',event=>{
+  if(event.target.closest('#book-more')) {bookLimit+=50;renderBooks();return;}
+  const btn=event.target.closest('[data-book-action]');
+  if(btn) {
+    const ids = btn.dataset.bookGroup
+      ? filteredBooks().filter(b=>(b.group||b.id)===btn.dataset.bookGroup).map(b=>b.id)
+      : [btn.dataset.bookId];
+    queueBooks(btn.dataset.bookAction,ids);
+  }
+  const review=event.target.closest('[data-book-review]');
+  if(review) openJob(review.dataset.bookReview);
+});
+$('#book-scan-all').addEventListener('click',()=>queueBooks('scan',[],true));
+$('#book-clean-all').addEventListener('click',()=>queueBooks('clean',[],true));

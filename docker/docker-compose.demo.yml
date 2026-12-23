@@ -1,0 +1,13 @@
+# Isolated localhost-only UI demo: no host volumes or production services.
+name: censarr-audiobook-demo
+
+services:
+  censarr-demo:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.demo
+    image: censarr-audiobook-demo:local
+    ports:
+      - "127.0.0.1:8478:8477"
+    init: false
+    restart: "no"

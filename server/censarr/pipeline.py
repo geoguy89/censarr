@@ -751,7 +751,12 @@ def run_job(job_id: int, settings: config.Settings, cache_dir: Path,
                 "title": job["title"]}
         pipeline = Pipeline(settings, cache_dir, should_cancel, item=item)
         action = (job["action"] if "action" in keys else "clean") or "clean"
-        if action == "remove":
+        from . import audiobooks
+        if item["kind"] == "audiobook":
+            result = audiobooks.run(job, settings, cache_dir, pipeline)
+        elif audiobooks.protected_path(path, settings):
+            raise ValueError("Use audiobook-specific processing for this path")
+        elif action == "remove":
             result = pipeline.remove(job_id, path)
         elif action == "reorder":
             result = pipeline.reorder(job_id, path)

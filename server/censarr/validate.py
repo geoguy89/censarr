@@ -24,6 +24,7 @@ CHOICES = {
 }
 
 URLS = {
+    "chaptarr.url": "Chaptarr address",
     "sonarr.url": "Sonarr address",
     "radarr.url": "Radarr address",
     "plex_url": "Plex address",
@@ -41,12 +42,13 @@ NUMBERS = {
 }
 
 INTEGERS = {
+    "audiobook_backup_days": ("Audiobook backup retention", -1, 3650),
     "judge_threads": ("CPU threads for the second opinion", 0, 256),
     "ffmpeg_threads": ("ffmpeg threads", 0, 256),
 }
 
 WORD_LISTS = ("custom_words", "allow_words", "check_in_context")
-BOOLEANS = ("keep_backup", "trim_silence", "subtitle_track")
+BOOLEANS = ("audiobook_auto", "keep_backup", "trim_silence", "subtitle_track")
 
 _BITRATE = re.compile(r"^\d+(\.\d+)?[km]?$", re.I)
 _KEEP_ALIVE = re.compile(r"^-?\d+(\.\d+)?(ms|s|m|h)?$")
@@ -146,6 +148,31 @@ def check(payload: dict) -> tuple[dict, dict[str, str]]:
         if not _KEEP_ALIVE.match(text):
             errors["judge_keep_alive"] = "keep-alive looks like 30s, 5m or 0"
         clean["judge_keep_alive"] = text
+
+    if "chaptarr" in payload:
+        block = payload["chaptarr"]
+        if not isinstance(block, dict):
+            errors["chaptarr"] = "Chaptarr settings must be an object"
+        else:
+            if "enabled" in block and not isinstance(block["enabled"], bool):
+                errors["chaptarr.enabled"] = "Must be true or false"
+            if "api_key" in block and not isinstance(block["api_key"], str):
+                errors["chaptarr.api_key"] = "API key must be text"
+    if "audiobook_discovery" in payload:
+        if payload["audiobook_discovery"] not in ("chaptarr", "folders"):
+            errors["audiobook_discovery"] = "Choose Chaptarr or approved folders"
+        else:
+            clean["audiobook_discovery"] = payload["audiobook_discovery"]
+
+    if "audiobook_roots" in payload:
+        try:
+            clean["audiobook_roots"] = _lines(payload["audiobook_roots"])
+            from pathlib import Path
+            if any(not Path(p).is_absolute() or Path(p).resolve() == Path("/") or ".." in Path(p).parts
+                   for p in clean["audiobook_roots"]):
+                raise ValueError
+        except (TypeError, ValueError):
+            errors["audiobook_roots"] = "Select absolute audiobook library folders, not /"
 
     for key in WORD_LISTS:
         if key in payload:

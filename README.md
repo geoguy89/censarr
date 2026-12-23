@@ -758,3 +758,42 @@ stand-ins for them.
 ## Licence
 
 MIT — see [LICENSE](LICENSE).
+
+## Experimental audiobook support (Chaptarr)
+
+The Audiobooks page is independent of the Movies/Shows library source. Enter
+the Chaptarr URL and API key, enable it and list the exact absolute audiobook
+root paths as seen inside the Censarr container. Mount read-only for the first scan pilot; switch to read/write only when ready to test in-place censorship.
+Keep the persistent `/config` volume separate from media directories. For large libraries consider a dedicated volume mounted at `/config/audiobook-backups` to avoid filling the appdata pool.
+If the Chaptarr catalog is slow or unavailable, select **Approved folders
+(direct scan)** under Library source. This explicitly scans only supported
+audio files in the configured roots, including files Chaptarr has not
+indexed. Hidden paths and symlinks are excluded. API mode remains the
+default and never automatically falls back to directory scanning.
+
+Start with **Scan** on a single book. **Censor** stages a single-stream M4B or
+MP3 candidate and verifies the audio, chapters, artwork and essential tags
+before replacing the original path. A zero-hit scan leaves the file unchanged.
+The original revision is retained in `/config/audiobook-backups` for 30 days by
+default (-1 means indefinitely, 0 means discard after verified replacement).
+Re-censor and Restore original require the retained original. Deleting a
+backup makes exact restoration impossible without reacquiring the source.
+
+Automatic processing is off by default; enabling it includes existing files
+and future stable imports within approved roots. The initial feature operates
+per file, including multipart books, without changing part order or names.
+There is no audiobook-specific Plex or Audiobookshelf integration. Players
+continue reading the library, and already downloaded copies are unaffected.
+
+**Pilot first:** Chaptarr's installed API contract and actual long-form
+transcription still need deployment validation. See
+[the revised PRD](docs/audiobook-censoring-prd.md) for scope and limitations.
+
+Audiobook writes are deliberately conservative: the queued file identity and
+current content must still match, a checksum-verified original and durable
+replacement journal are required, and changed or ambiguous files are left for
+review. Avoid running Chaptarr conversions, renames, upgrades, or other
+audiobook writers during censorship; external writers do not share Cens-arr's
+queue lock. Keep automatic censorship off until a representative real-book
+pilot succeeds. Set up authentication and restrict network access to the
+Cens-arr web interface before enabling write access to your library.

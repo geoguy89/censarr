@@ -230,6 +230,47 @@ class Demo:
             p.route("GET", f"/thumb/{film['id']}",
                     lambda req, t=film["title"], n=i: (200, poster(t, n + 20, self.art)))
 
+    def audiobook_settings(self):
+        """Opt-in, fictional library for manual UI previews; no worker runs."""
+        from censarr import config
+        from stubs import Stub
+
+        root = (self.media / "audiobooks").resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for book_id, title, filenames in (
+            (101, "The Clockwork Voyage", ["Part 01.mp3", "Part 02.mp3", "Part 10.mp3"]),
+            (102, "Beyond the Northern Lights", ["Beyond the Northern Lights.m4b"]),
+            (103, "The Lost Observatory", ["The Lost Observatory.m4b"]),
+        ):
+            folder = root / title
+            folder.mkdir(exist_ok=True)
+            for filename in filenames:
+                path = folder / filename
+                if book_id != 103:  # deliberately unavailable example
+                    path.write_bytes(b"fictional demo audio placeholder")
+                file_id = 10000 + len(rows)
+                rows.append({"id": file_id, "bookId": book_id, "editionId": book_id,
+                             "path": str(path), "book": {"title": title}})
+        self.chaptarr = service = Stub().start()
+        service.route("GET", "/api/v1/system/status", {"appName": "Chaptarr (demo)", "version": "0.9.demo"})
+        service.route("GET", "/api/v1/rootfolder", [{"path": str(root)}])
+        service.route("GET", "/api/v1/author", [{"id": 1}])
+        by_id = {str(row["id"]): row for row in rows}
+
+        def book_files(req):
+            wanted = req.query.get("bookFileIds", [])
+            if wanted and all(i in by_id for i in wanted):
+                return 200, [by_id[i] for i in wanted]
+            if req.query.get("authorId") == ["1"]:
+                return 200, rows
+            return 500, {"message": "authorId, bookId, bookFileIds or unmapped must be provided"}
+        service.route("GET", "/api/v1/bookfile", book_files)
+        for row in rows:
+            service.route("GET", f"/api/v1/bookfile/{row['id']}", row)
+        return {"chaptarr": config.ArrConfig(url=service.url, api_key="demo-key", enabled=True),
+                "audiobook_discovery": "chaptarr", "audiobook_roots": [str(root)]}
+
     # ------------------------------------------------------------ the app
     def configure(self, **overrides):
         from censarr import config
@@ -322,7 +363,8 @@ class Demo:
         port = port or free_port()
         # No lifespan: the worker must not start, or it would run the queued
         # demo jobs against empty files.
-        config = uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning",
+        config = uvicorn.Config(main.app, host=os.environ.get("CENSARR_DEMO_BIND", "127.0.0.1"),
+                                port=port, log_level="warning",
                                 lifespan="off")
         self.server = uvicorn.Server(config)
         threading.Thread(target=self.server.run, daemon=True).start()
@@ -337,14 +379,16 @@ class Demo:
         if self.server:
             self.server.should_exit = True
         for stub in (getattr(self, "sonarr", None), getattr(self, "plex", None),
-                     getattr(self, "radarr", None)):
+                     getattr(self, "radarr", None), getattr(self, "chaptarr", None)):
             if stub:
                 stub.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def up(self, port: int | None = None, **settings):
+    def up(self, port: int | None = None, audiobooks: bool = False, **settings):
         self.start_services()
         self.point_app_here()
+        if audiobooks:
+            settings = {**self.audiobook_settings(), **settings}
         self.configure(**settings)
         self.seed_jobs()
         return self.serve(port)
@@ -353,7 +397,8 @@ class Demo:
 if __name__ == "__main__":
     os.environ.setdefault("CENSARR_WEB", str(HERE.parent / "web"))
     demo = Demo()
-    url = demo.up(port=int(os.environ.get("PORT", "8477")))
+    url = demo.up(port=int(os.environ.get("PORT", "8477")),
+                  audiobooks=os.environ.get("CENSARR_DEMO_AUDIOBOOKS") == "1")
     print(f"demo running at {url} (Ctrl+C to stop)")
     try:
         while True:

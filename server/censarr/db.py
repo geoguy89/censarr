@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS job (
   finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS job_status ON job (status, id);
+-- Audiobook inventories may have thousands of paths and deep job history.
+CREATE INDEX IF NOT EXISTS job_kind_path ON job (kind, path, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS job_path_open
   ON job (path) WHERE status IN ('queued', 'running');
 
@@ -155,6 +157,8 @@ def connect() -> sqlite3.Connection:
 # alone - which is how a database ends up missing a column the code needs.
 _ADDED_COLUMNS = (
     ("job", "force", "INTEGER DEFAULT 0"),
+    ("job", "audiobook_revision", "TEXT DEFAULT ''"),
+    ("job", "audiobook_signature", "TEXT DEFAULT ''"),
     ("detection", "muted", "INTEGER DEFAULT 1"),
     # catch_up: clean everything this show already has. new_only: leave the
     # back catalogue alone and clean what arrives from now on.
@@ -201,7 +205,7 @@ def _queue_edge(front: bool) -> float:
 def enqueue(kind: str, title: str, path: str, subtitle: str = "",
             source: str = "manual", source_id: str = "",
             force: bool = False, front: bool = False,
-            action: str = "clean") -> int | None:
+            action: str = "clean", audiobook_signature: str = "") -> int | None:
     """Returns the new job id, or None if that file is already waiting.
 
     The unique index does the de-duplicating: queue a season twice and the
@@ -211,12 +215,13 @@ def enqueue(kind: str, title: str, path: str, subtitle: str = "",
     try:
         cur = conn.execute(
             "INSERT INTO job (kind, title, subtitle, path, source, source_id, force,"
-            " position, action, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " position, action, created_at, audiobook_signature) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (kind, title, subtitle, path, source, source_id, int(force),
-             _queue_edge(front), action, time.time()))
+             _queue_edge(front), action, time.time(), audiobook_signature))
         conn.commit()
         return int(cur.lastrowid)
     except sqlite3.IntegrityError:
+        conn.rollback()
         return None
 
 
@@ -324,13 +329,19 @@ def retry_failed(job_ids: list[int] | None = None,
         rows = conn.execute(
             f"SELECT id FROM job WHERE status IN ({marks_status}) ORDER BY id",
             list(statuses)).fetchall()
-    for offset, row in enumerate(rows):
-        conn.execute(
+    count = 0
+    for row in rows:
+        # Multiple failed attempts can exist for one path. Do not violate the
+        # open-path unique index or leave a partially committed retry request.
+        cur = conn.execute(
             "UPDATE job SET status='queued', progress=0, stage='', message='retrying',"
-            " position=?, started_at=NULL, finished_at=NULL WHERE id=?",
-            (tail + offset, row["id"]))
+            " position=?, started_at=NULL, finished_at=NULL WHERE id=?"
+            " AND NOT EXISTS (SELECT 1 FROM job AS active WHERE active.path=job.path"
+            " AND active.status IN ('queued','running'))",
+            (tail + count, row["id"]))
+        count += cur.rowcount
     conn.commit()
-    return len(rows)
+    return count
 
 
 def cancel_many(job_ids: list[int]) -> int:
@@ -514,7 +525,7 @@ def _reorder(row) -> bool:
 # the file, so older jobs for the same path describe a track that is gone -
 # listing or summing them showed one file twice and counted its size twice.
 _LATEST_CLEAN = ("SELECT MAX(id) FROM job WHERE status IN ('done','skipped') "
-                 "AND COALESCE(action,'clean')='clean' GROUP BY path")
+                 "AND COALESCE(action,'clean')='clean' AND kind!='audiobook' GROUP BY path")
 
 
 def history(query: str = "", limit: int = 500) -> list[sqlite3.Row]:
