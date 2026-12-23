@@ -238,12 +238,20 @@ class Demo:
         root = (self.media / "audiobooks").resolve()
         root.mkdir(parents=True, exist_ok=True)
         rows = []
-        for book_id, title, filenames in (
-            (101, "The Clockwork Voyage", ["Part 01.mp3", "Part 02.mp3", "Part 10.mp3"]),
-            (102, "Beyond the Northern Lights", ["Beyond the Northern Lights.m4b"]),
-            (103, "The Lost Observatory", ["The Lost Observatory.m4b"]),
+        books = {}
+        for book_id, title, series, author, narrator, filenames in (
+            (101, "The Clockwork Voyage", "Brass Harbour #1", "Mara Ellison", "Tobias Wren",
+             ["Part 01.mp3", "Part 02.mp3", "Part 10.mp3"]),
+            (102, "Beyond the Northern Lights", "", "Jonas Hale", "Ida Sorrel", ["Beyond the Northern Lights.m4b"]),
+            (103, "The Lost Observatory", "Brass Harbour #2", "Mara Ellison", "Tobias Wren", ["The Lost Observatory.m4b"]),
         ):
-            folder = root / title
+            folder = root / f"{title} - {narrator}"
+            books[book_id] = {
+                "id": book_id, "title": title, "authorId": {"Jonas Hale": 11, "Mara Ellison": 12}[author], "seriesTitle": series,
+                "narratorNames": [narrator], "releaseDate": "2024-05-14T00:00:00Z", "genres": ["Adventure", "Fiction"],
+                "overview": f"<p>A made-up book for this demo.</p><p>In {title}, nothing goes quite to plan.</p>",
+                # One book has no cover, as some real ones do not.
+                "images": [] if book_id == 103 else [{"coverType": "cover", "url": f"/MediaCover/Books/{book_id}/cover.jpg"}]}
             folder.mkdir(exist_ok=True)
             for filename in filenames:
                 path = folder / filename
@@ -251,20 +259,26 @@ class Demo:
                     path.write_bytes(b"fictional demo audio placeholder")
                 file_id = 10000 + len(rows)
                 rows.append({"id": file_id, "bookId": book_id, "editionId": book_id,
-                             "path": str(path), "book": {"title": title}})
+                             "path": str(path), "mediaInfo": {"audioBitRate": "64 kbps"}})
         self.chaptarr = service = Stub().start()
         service.route("GET", "/api/v1/system/status", {"appName": "Chaptarr (demo)", "version": "0.9.demo"})
         service.route("GET", "/initialize.json", {"apiKey": "demo-key", "apiRoot": "/api/v1"})
         service.route("GET", "/api/v1/rootfolder", [{"path": str(root)}])
-        service.route("GET", "/api/v1/author", [{"id": 1}])
+        service.route("GET", "/api/v1/author", [{"id": 11, "authorName": "Jonas Hale"},
+                                                {"id": 12, "authorName": "Mara Ellison"}])
+        service.route("GET", "/api/v1/book", lambda req: (
+            200, [books[int(i)] for i in req.query.get("bookIds", []) if int(i) in books]))
+        for n, book in enumerate(b for b in books.values() if b["images"]):
+            service.route("GET", f"/api/v1/mediacover/Books/{book['id']}/cover.jpg",
+                          lambda req, t=book["title"], n=n: (200, poster(t, n + 60, self.art)))
         by_id = {str(row["id"]): row for row in rows}
 
         def book_files(req):
             wanted = req.query.get("bookFileIds", [])
             if wanted and all(i in by_id for i in wanted):
                 return 200, [by_id[i] for i in wanted]
-            if req.query.get("authorId") == ["1"]:
-                return 200, rows
+            if "authorId" in req.query:
+                return 200, [r for r in rows if [str(books[r["bookId"]]["authorId"])] == req.query["authorId"]]
             return 500, {"message": "authorId, bookId, bookFileIds or unmapped must be provided"}
         service.route("GET", "/api/v1/bookfile", book_files)
         for row in rows:

@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=11">
+<link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -169,24 +169,53 @@
     </section>
 
     <section class="view" id="view-audiobooks" data-title="Audiobooks" hidden>
-      <header class="page-head"><h1 tabindex="-1">Audiobooks</h1></header>
-      <div class="book-toolbar">
-        <div class="actions">
-          <button type="button" class="btn secondary" id="book-refresh">Refresh library</button>
-          <button type="button" class="btn secondary" id="book-scan-all" disabled>Scan all</button>
-          <button type="button" class="btn" id="book-clean-all" disabled>Censor all</button>
-          <a class="btn ghost" id="book-settings-link" href="#/settings/audiobooks"><svg class="i"><use href="#i-settings"/></svg>Audiobook settings</a>
+      <header class="page-head">
+        <h1 tabindex="-1">Audiobooks</h1>
+        <p class="lede lede-row">
+          <button type="button" class="btn secondary sm" id="book-clean-all" disabled
+            title="Queue every audiobook file that can be censored. The files are replaced where they are, and the originals are kept as your settings say.">
+            Censor every audiobook on disk…</button>
+          <button type="button" class="btn secondary sm" id="book-scan-all" disabled
+            title="Listen to every audiobook and report what is found, without changing any files.">
+            Scan every audiobook…</button>
+          <a class="btn ghost sm" id="book-settings-link" href="#/settings/audiobooks"><svg class="i"><use href="#i-settings"/></svg>Audiobook settings</a>
+        </p>
+      </header>
+      <details class="hint" id="book-time-note"><summary><strong>Audiobooks take a long time.</strong> Expect a couple of hours or more for a 10-hour book.</summary>
+        <p>Cens-arr listens to every minute, and most books run for many hours. That estimate is with a graphics card; without one it takes much longer. Jobs run one at a time and share the queue with your shows and movies. You can close this page while they run. Censoring a file you have already scanned is quicker, because it reuses what the scan heard.</p>
+      </details>
+      <div class="toolbar" role="search">
+        <label class="search">
+          <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+          <span class="sr-only">Search audiobooks</span>
+          <input id="book-search" type="search" placeholder="Search audiobooks" autocomplete="off">
+        </label>
+        <label class="select-inline"><span class="sr-only">Show</span>
+          <select id="book-filter">
+            <option value="all">All audiobooks</option>
+            <option value="uncensored">Not censored yet</option>
+            <option value="censored">Censored</option>
+            <option value="attention">Needs attention</option>
+          </select></label>
+        <label class="select-inline"><span class="sr-only">Sort</span>
+          <select id="book-sort">
+            <option value="title">A to Z</option>
+            <option value="author">By author</option>
+            <option value="series">By series</option>
+          </select></label>
+        <div class="view-switch" role="group" aria-label="View">
+          <button type="button" class="btn secondary sm" data-book-view="covers" aria-pressed="true">Covers</button>
+          <button type="button" class="btn secondary sm" data-book-view="list" aria-pressed="false">List</button>
         </div>
-        <p class="hint" id="book-time-note"><strong>Audiobooks take a long time.</strong> Cens-arr listens to every minute, and most books run for many hours. Expect a couple of hours or more for a 10-hour book with a graphics card, and much longer without one. Jobs run one at a time and share the queue with your shows and movies. You can close this page while they run. Censoring a file you have already scanned is quicker, because it reuses what the scan heard.</p>
-        <div class="fields two">
-          <div class="field"><label for="book-search">Search books and files</label>
-            <input type="search" id="book-search" placeholder="Title, file, or folder"></div>
-          <div class="field"><label for="book-filter">Status</label>
-            <select id="book-filter"><option value="all">All</option><option value="uncensored">Uncensored</option><option value="censored">Censored</option><option value="attention">Needs attention</option></select></div>
-        </div>
+        <button type="button" class="icon-btn" id="book-refresh" aria-label="Refresh library" title="Refresh library"><svg class="i"><use href="#i-refresh"/></svg></button>
+        <span id="book-count" class="muted count-note" aria-live="polite"></span>
+      </div>
+      <div id="book-progress" class="book-progress" hidden>
+        <span id="book-progress-text" class="muted small"></span>
+        <div class="progress" role="progressbar" aria-label="Updating the audiobook list" aria-valuemin="0" aria-valuemax="100"><span></span></div>
       </div>
       <p id="book-status" role="status"></p>
-      <div id="book-list" class="rows"></div>
+      <div id="book-list"></div>
     </section>
 
     <!-- ============================================================== movies -->
@@ -943,6 +972,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=21"></script>
+<script src="/static/app.js?v=22"></script>
 </body>
 </html>

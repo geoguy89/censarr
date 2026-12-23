@@ -2964,7 +2964,13 @@ boot();
 
 /* Audiobooks: grouped catalog, explicit snapshot selections and shared queue. */
 let bookItems = [];
-let bookLimit = 50;
+let bookInfo = {};            // by Chaptarr book id: author, series, narrators…
+const bookOverviews = {};
+let bookVersion = '';
+const BOOK_PAGE = 60;
+let bookLimit = BOOK_PAGE;
+let bookView = 'covers';
+try { if (localStorage.getItem('censarr.book_view') === 'list') bookView = 'list'; } catch (e) { /* private window */ }
 let bookReady = false;
 let bookLoading = false;
 let bookSubmitting = false;
@@ -2986,26 +2992,74 @@ function bookControls() {
   $('#book-refresh').disabled = bookLoading || bookSubmitting;
   $('#book-scan-all').disabled = locked || !bookItems.some(b => b.actions.includes('scan'));
   $('#book-clean-all').disabled = locked || !bookItems.some(b => b.actions.includes('clean'));
-  for (const button of $$('#book-list [data-book-action]')) button.disabled = locked;
+  for (const button of $$('#book-list [data-book-action], .book-panel [data-book-action]')) button.disabled = locked;
 }
+const bookSteps = { chaptarr:'Asking Chaptarr about your authors', files:'Checking the files on disk',
+  details:'Getting titles and details' };
+function showBookProgress(now) {
+  const { step, done = 0, total = 0 } = now?.progress || {};
+  $('#book-progress').hidden = !now?.refreshing;
+  if (!now?.refreshing) return;
+  const pct = total ? Math.round(done / total * 100) : 0;
+  $('#book-progress-text').textContent = bookItems.length ? 'Updating the list in the background' : 'Listing your audiobooks for the first time';
+  if (bookSteps[step]) $('#book-progress-text').textContent += `: ${bookSteps[step].toLowerCase().replace('chaptarr','Chaptarr')}${total ? `, ${done.toLocaleString()} of ${total.toLocaleString()}` : ''}`;
+  const bar = $('#book-progress .progress');
+  bar.setAttribute('aria-valuenow', pct);
+  bar.firstElementChild.style.width = `${pct}%`;
+}
+function takeBooks(data) {
+  bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
+  bookInfo = data.books || {};
+  bookVersion = data.version || '';
+  bookReady = data.enabled && data.listed !== false;
+  $('#book-status').textContent = !data.enabled ? 'Audiobooks are off. Turn them on in Audiobook settings.'
+    : data.error ? `Could not update the list: ${data.error}. This is the list from ${bookTime(data.updated_at)}.`
+    : bookReady && !bookItems.length && !data.refreshing ? 'No supported audiobook files found. Check the audiobook folders in Audiobook settings, and the Docker mounts.' : '';
+  renderBooks();
+}
+const bookTime = (at) => (at ? new Date(at * 1000).toLocaleString([], { dateStyle:'medium', timeStyle:'short' }) : 'earlier');
+/* The last list shows at once; the server builds the next one meanwhile. */
 async function refreshBooks({ fresh = false } = {}) {
   const request = ++bookRequest;
-  bookReady = false; bookLoading = true; bookControls();
-  $('#book-status').textContent = 'Loading audiobook files… A large Chaptarr library can take a minute.';
+  bookLoading = true; bookControls();
+  $('#book-status').textContent = '';
+  if (!bookItems.length) $('#book-list').innerHTML = loading('Loading your audiobooks…', bookView === 'list' ? skeletonRows(6) : skeletonPosters(18));
   try {
     const data = await api(fresh ? '/api/audiobooks?refresh=true' : '/api/audiobooks');
     if (request !== bookRequest) return;
-    bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
-    bookLimit = 50;
-    bookReady = data.enabled;
-    renderBooks();
-    if (!data.enabled) $('#book-status').textContent = 'Audiobooks are off. Turn them on in Audiobook settings.';
-    else if (!bookItems.length) $('#book-status').textContent = 'No supported audiobook files found. Check the audiobook folders in Audiobook settings, and the Docker mounts.';
+    takeBooks(data);
+    showBookProgress(data);
+    if (data.refreshing) watchBooks(request);
   } catch (err) {
     if (request !== bookRequest) return;
-    bookItems = []; renderBooks(); $('#book-status').textContent = err.message;
+    bookItems = []; bookReady = false; renderBooks(); showBookProgress(null);
+    $('#book-status').textContent = err.message;
   } finally {
     if (request === bookRequest) { bookLoading = false; bookControls(); }
+  }
+}
+async function watchBooks(request) {
+  for (;;) {
+    await new Promise(done => setTimeout(done, 1000));
+    // Leaving the page or asking again ends this one; opening it starts another.
+    if (request !== bookRequest || state.view !== 'audiobooks') return;
+    try {
+      const now = await api('/api/audiobooks/progress');
+      if (request !== bookRequest) return;
+      showBookProgress(now);
+      if (!bookSubmitting && (now.version !== bookVersion || !now.refreshing)) {
+        const data = await api('/api/audiobooks?saved=true');
+        if (request !== bookRequest || bookSubmitting) continue;
+        takeBooks(data);
+        showBookProgress(data);
+        if (!data.refreshing) return;
+      }
+    } catch (err) {
+      if (request !== bookRequest) return;
+      showBookProgress(null);
+      $('#book-status').textContent = `Could not update the list: ${err.message}. Use Refresh library.`;
+      return;
+    }
   }
 }
 /* Keep the list in step with the queue while it is on screen. */
@@ -3035,12 +3089,11 @@ async function syncBooks() {
   const request = bookRequest;
   bookSyncing = true; bookStale = false;
   try {
-    const data = await api('/api/audiobooks');
+    // What a job changed is always looked up, so the saved list is enough.
+    const data = await api('/api/audiobooks?saved=true');
     if (request !== bookRequest) return;      // a full reload overtook this one
     if (blocked()) { bookStale = true; return; }
-    bookReady = data.enabled;
-    bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
-    renderBooks();
+    takeBooks(data);
   } catch (err) {
     if (request === bookRequest) $('#book-status').textContent = `Could not update the list: ${err.message}. Use Refresh library.`;
   } finally { bookSyncing = false; bookSyncedAt = Date.now(); }
@@ -3054,13 +3107,19 @@ function bookGroups(items) {
   }
   const natural = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
   for (const g of groups.values()) g.files.sort((a,b) => natural.compare(a.name,b.name));
-  return [...groups.values()].sort((a,b) => natural.compare(a.title,b.title));
+  const sort = $('#book-sort').value;
+  for (const g of groups.values()) g.info = bookInfo[g.files[0].book_id] || {};
+  // Books without an author or series go last, not first.
+  const by = (g) => (sort === 'author' ? g.info.author : sort === 'series' ? g.info.series : '') || '';
+  return [...groups.values()].sort((a,b) => (!by(a) - !by(b))
+    || natural.compare(by(a),by(b)) || natural.compare(a.title,b.title));
 }
 function filteredBooks() {
   const text = $('#book-search').value.trim().toLowerCase();
   const status = $('#book-filter').value;
   return bookItems.filter(b => {
-    if (text && ![b.title,b.name,b.path].join(' ').toLowerCase().includes(text)) return false;
+    const info = bookInfo[b.book_id] || {};
+    if (text && ![b.title,b.name,b.path,info.author,info.series,...(info.narrators || [])].join(' ').toLowerCase().includes(text)) return false;
     if (status === 'uncensored') return ['unscanned','scanned','changed','restored'].includes(b.status);
     if (status === 'censored') return b.status === 'censored';
     if (status === 'attention') return ['missing','review required','recovery required','changed'].includes(b.status)
@@ -3072,39 +3131,113 @@ function bookButton(action, id, label, group=false) {
   const cls = action === 'clean' || action === 'recensor' ? 'btn sm' : 'btn secondary sm';
   return `<button type="button" class="${cls}" data-book-action="${action}" ${group ? 'data-book-group' : 'data-book-id'}="${esc(id)}">${esc(label)}</button>`;
 }
+const bookLength = (seconds) => {
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
+/* The cover, and the letter that shows through when there is none. */
+function bookArt(g) {
+  const id = g.files[0].book_id;
+  return `<div class="art"><span class="initial" aria-hidden="true">${esc((g.title || '?').trim()[0] || '?')}</span>${
+    g.info.cover ? `<img loading="lazy" decoding="async" alt="" src="/api/poster?source=chaptarr&id=${encodeURIComponent(id)}&w=400" onerror="this.remove()">` : ''}</div>`;
+}
+function bookFacts(g) {
+  const known = g.files.every(b => b.seconds > 0);
+  const facts = [
+    ['Author', g.info.author], ['Series', g.info.series], ['Narrator', (g.info.narrators || []).join(', ')],
+    ['Released', g.info.released && new Date(`${g.info.released}T12:00`).toLocaleDateString([], { dateStyle:'medium' })],
+    ['Length', known && `about ${bookLength(g.files.reduce((n,b)=>n+b.seconds,0))}`],
+    ['Genres', (g.info.genres || []).join(', ')],
+    ['On disk', [plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0))].filter(Boolean).join(' · ')],
+  ].filter(([,value]) => value);
+  const text = bookOverviews[g.files[0].book_id];
+  return `<div class="book-about">${bookArt(g)}<div class="grow"><dl>${
+    facts.map(([name,value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${
+    text ? `<div class="book-overview">${text.split('\n').map(p => `<p>${esc(p)}</p>`).join('')}</div>` : ''}</div></div>`;
+}
+function bookFiles(g, which = 'shown') {
+  const any = a => g.files.some(b => b.actions.includes(a));
+  const groupActions = g.files.length > 1
+    ? `<div class="actions">${any('scan') ? bookButton('scan',g.key,`Scan ${which} files`,true) : ''}
+      ${any('clean') ? bookButton('clean',g.key,`Censor ${which} files`,true) : ''}</div>` : '';
+  return `${groupActions}
+    ${g.files.map(b=>`<div class="row"><div class="grow"><div class="title">${esc(b.name)}</div>
+      <div class="sub">${esc([bookLabels[b.status] || b.status,size(b.size),b.job?.status,
+        b.status === 'scanned' ? plural(b.scan_hits,'word')+' found' : '',
+        b.status === 'censored' && !b.can_restore ? 'Original backup unavailable' : '',
+        b.available && b.writable === false ? 'Read-only · scan only' : ''].filter(Boolean).join(' · '))}</div>
+      ${b.error ? `<div class="sub book-problem">${esc(b.error)}</div>` : ''}
+    </div><div class="actions">
+      ${b.actions.includes('scan') ? bookButton('scan',b.id,'Scan') : ''}
+      ${b.actions.includes('clean') ? bookButton('clean',b.id,'Censor') : ''}
+      ${b.actions.includes('recensor') ? bookButton('recensor',b.id,'Re-censor') : ''}
+      ${b.actions.includes('restore') ? bookButton('restore',b.id,'Restore original') : ''}
+      ${b.job ? `<button type="button" class="btn ghost sm" data-book-review="${b.job.id}">Job details</button>` : ''}
+    </div></div>`).join('')}`;
+}
+function bookRow(g) {
+  const counts = [g.info.author, g.info.series, plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0)),
+    `${g.files.filter(b=>b.status==='censored').length} censored`].filter(Boolean);
+  const open = bookExpanded.has(g.key);
+  return `<details class="book-group" data-group="${esc(g.key)}" ${open ? 'open' : ''}>
+    <summary><strong>${esc(g.title)}</strong><span class="sub">${esc(counts.join(' · '))}</span></summary>
+    ${bookFacts(g)}${bookFiles(g)}
+  </details>`;
+}
+function bookCard(g) {
+  const count = (test) => g.files.filter(test).length;
+  const of = (n, word) => (g.files.length > 1 ? `${n}/${g.files.length} ${word}` : word[0].toUpperCase() + word.slice(1));
+  const chips = [['running','running','censoring'],['queued','queued','queued'],['failed','failed','failed']]
+    .map(([status,cls,word]) => [count(b => b.job?.status === status),cls,word]).filter(([n]) => n)
+    .map(([n,cls,word]) => `<span class="badge ${cls}">${esc(of(n, word))}</span>`);
+  const censored = count(b => b.status === 'censored');
+  if (censored) chips.push(`<span class="badge done">${esc(of(censored, 'censored'))}</span>`);
+  if (g.files.every(b => b.status === 'missing')) chips.push('<span class="badge">Unavailable</span>');
+  const label = [g.title, g.info.author, ...chips.map(c => c.replace(/<[^>]+>/g,''))].filter(Boolean).join(', ');
+  return `<article class="poster book">${bookArt(g)}
+    <div class="chips" aria-hidden="true">${chips.join('')}</div>
+    <div class="meta"><button type="button" class="open" data-book-open="${esc(g.key)}" aria-label="${esc(label)}">${esc(g.title)}</button>
+      <div class="year">${esc(g.info.author || plural(g.files.length,'file'))}</div>
+      ${g.info.series ? `<div class="year">${esc(g.info.series)}</div>` : ''}</div></article>`;
+}
 function renderBooks() {
   const matches = filteredBooks();
   const groups = bookGroups(matches);
-  $('#book-list').innerHTML = groups.slice(0,bookLimit).map(g => {
-    const counts = [plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0)),
-      `${g.files.filter(b=>b.status==='censored').length} censored`].filter(Boolean);
-    const any = a => g.files.some(b => b.actions.includes(a));
-    const groupActions = g.files.length > 1
-      ? `<div class="actions">${any('scan') ? bookButton('scan',g.key,'Scan shown files',true) : ''}
-        ${any('clean') ? bookButton('clean',g.key,'Censor shown files',true) : ''}</div>` : '';
-    return `<details class="book-group" data-group="${esc(g.key)}" ${bookExpanded.has(g.key) ? 'open' : ''}>
-      <summary><strong>${esc(g.title)}</strong><span class="sub">${esc(counts.join(' · '))}</span></summary>
-      ${groupActions}
-      ${g.files.map(b=>`<div class="row"><div class="grow"><div class="title">${esc(b.name)}</div>
-        <div class="sub">${esc([bookLabels[b.status] || b.status,size(b.size),b.job?.status,
-          b.status === 'scanned' ? plural(b.scan_hits,'word')+' found' : '',
-          b.status === 'censored' && !b.can_restore ? 'Original backup unavailable' : '',
-          b.available && b.writable === false ? 'Read-only · scan only' : ''].filter(Boolean).join(' · '))}</div>
-        ${b.error ? `<div class="sub book-problem">${esc(b.error)}</div>` : ''}
-      </div><div class="actions">
-        ${b.actions.includes('scan') ? bookButton('scan',b.id,'Scan') : ''}
-        ${b.actions.includes('clean') ? bookButton('clean',b.id,'Censor') : ''}
-        ${b.actions.includes('recensor') ? bookButton('recensor',b.id,'Re-censor') : ''}
-        ${b.actions.includes('restore') ? bookButton('restore',b.id,'Restore original') : ''}
-        ${b.job ? `<button type="button" class="btn ghost sm" data-book-review="${b.job.id}">Job details</button>` : ''}
-      </div></div>`).join('')}
-    </details>`;
-  }).join('') + (groups.length > bookLimit ? '<button type="button" class="btn secondary" id="book-more">Show more</button>' : '');
-  if (bookReady && bookItems.length) {
-    const totalGroups = bookGroups(bookItems).length;
-    $('#book-status').textContent = `${plural(groups.length,'book')} · ${plural(matches.length,'file')}${matches.length !== bookItems.length ? ` (of ${totalGroups} books, ${bookItems.length} files)` : ''}`;
-  }
+  const shown = groups.slice(0,bookLimit);
+  const list = $('#book-list');
+  // Redrawing would lose the button in use, and the queue redraws this often.
+  const focused = list.contains?.(document.activeElement) ? document.activeElement.dataset.bookOpen : null;
+  list.innerHTML = (bookView === 'list' ? `<div class="rows">${shown.map(bookRow).join('')}</div>`
+    : `<div class="posters">${shown.map(bookCard).join('')}</div>`)
+    + (groups.length > bookLimit ? '<div class="book-more"><button type="button" class="btn secondary" id="book-more">Show more</button></div>' : '');
+  if (!groups.length) list.innerHTML = bookItems.length ? empty({ icon:'search', title:'Nothing matches' }) : '';
+  if (focused) $$('#book-list [data-book-open]').find(b => b.dataset.bookOpen === focused)?.focus({ preventScroll:true });
+  $('#book-count').textContent = bookReady && bookItems.length
+    ? `${plural(groups.length,'book')} · ${plural(matches.length,'file')}${matches.length !== bookItems.length ? ` (of ${bookGroups(bookItems).length} books, ${bookItems.length} files)` : ''}` : '';
+  renderBookSheet();
   bookControls();
+}
+/* A book opened from its cover, in the same side panel as a show. */
+function renderBookSheet() {
+  if (state.sheet?.kind !== 'book') return;
+  const g = bookGroups(bookItems).find(x => x.key === state.sheet.id);
+  if (!g) return;
+  $('#sheet-body').innerHTML = `<div class="book-panel">${bookFacts(g)}${bookFiles(g, 'all')}</div>`;
+}
+function openBook(key) {
+  const g = bookGroups(bookItems).find(x => x.key === key);
+  if (!g) return;
+  openSheet(g.title, g.info.author || '');
+  state.sheet = { kind:'book', id:key };
+  renderBookSheet(); bookControls();
+  loadOverview(g.files[0].book_id);
+}
+async function loadOverview(id) {
+  if (!id || bookOverviews[id] !== undefined) return;
+  try {
+    bookOverviews[id] = (await api(`/api/audiobooks/book/${encodeURIComponent(id)}`)).overview;
+    if (bookOverviews[id]) renderBooks();
+  } catch (err) { console.warn('[Cens-arr] no description:', err.message); }
 }
 function bookTimeWarning(count) {
   return count === 1
@@ -3144,7 +3277,7 @@ async function queueBooks(action, ids, all = false, supplied = null) {
 }
 async function requeueBook(job) {
   try {
-    const data = await api('/api/audiobooks');
+    const data = await api('/api/audiobooks?saved=true');
     const item = data.items.find(b => b.id === job.source_id && b.path === job.path && b.source === job.source);
     if (!item || !job.audiobook_revision || item.original_revision !== job.audiobook_revision) {
       toast('This job refers to a different or unavailable revision. Select the current file from Audiobooks.',{error:true});
@@ -3155,8 +3288,18 @@ async function requeueBook(job) {
   } catch(err) { toast(err.message,{error:true}); return false; }
 }
 $('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
-for (const id of ['book-search','book-filter']) {
-  $('#'+id).addEventListener('input',()=>{bookLimit=50;renderBooks();});
+for (const id of ['book-search','book-filter','book-sort']) {
+  $('#'+id).addEventListener('input',()=>{bookLimit=BOOK_PAGE;renderBooks();});
+}
+function setBookView(view) {
+  bookView = view;
+  try { localStorage.setItem('censarr.book_view', view); } catch (e) { /* private window */ }
+  for (const b of $$('[data-book-view]')) b.setAttribute('aria-pressed', String(b.dataset.bookView === view));
+  renderBooks();
+}
+for (const b of $$('[data-book-view]')) {
+  b.setAttribute('aria-pressed', String(b.dataset.bookView === bookView));
+  b.addEventListener('click', () => setBookView(b.dataset.bookView));
 }
 // `toggle` arrives after the click; a redraw in between would close the book.
 $('#book-list').addEventListener('click', event=>{
@@ -3167,20 +3310,28 @@ $('#book-list').addEventListener('click', event=>{
 $('#book-list').addEventListener('toggle', event=>{
   const el=event.target;
   if (el.matches('details[data-group]')) {
-    if(el.open) bookExpanded.add(el.dataset.group); else bookExpanded.delete(el.dataset.group);
+    if(el.open) {
+      bookExpanded.add(el.dataset.group);
+      loadOverview(bookItems.find(b => (b.group||b.id) === el.dataset.group)?.book_id);
+    } else bookExpanded.delete(el.dataset.group);
   }
 },true);
-$('#book-list').addEventListener('click',event=>{
-  if(event.target.closest('#book-more')) {bookLimit+=50;renderBooks();return;}
+function bookClick(event) {
+  if(event.target.closest('#book-more')) {bookLimit+=BOOK_PAGE;renderBooks();return;}
+  const cover=event.target.closest('[data-book-open]');
+  if(cover) {openBook(cover.dataset.bookOpen);return;}
   const btn=event.target.closest('[data-book-action]');
   if(btn) {
     const ids = btn.dataset.bookGroup
-      ? filteredBooks().filter(b=>(b.group||b.id)===btn.dataset.bookGroup).map(b=>b.id)
+      // The panel shows every file of the book, whatever the search is.
+      ? (btn.closest('.book-panel') ? bookItems : filteredBooks()).filter(b=>(b.group||b.id)===btn.dataset.bookGroup).map(b=>b.id)
       : [btn.dataset.bookId];
     queueBooks(btn.dataset.bookAction,ids);
   }
   const review=event.target.closest('[data-book-review]');
   if(review) openJob(review.dataset.bookReview);
-});
+}
+$('#book-list').addEventListener('click',bookClick);
+$('#sheet-body').addEventListener('click',event=>{ if (state.sheet?.kind === 'book') bookClick(event); });
 $('#book-scan-all').addEventListener('click',()=>queueBooks('scan',[],true));
 $('#book-clean-all').addEventListener('click',()=>queueBooks('clean',[],true));

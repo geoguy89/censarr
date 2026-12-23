@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import env
-from . import arr, auth, config, db, judge, library, media, validate, words, audiobooks, chaptarr_setup
+from . import arr, auth, config, db, judge, library, media, validate, words, audiobooks, bookdetails, bookshelf, chaptarr_setup
 from . import worker as watching
 from .worker import Worker
 
@@ -1123,6 +1123,10 @@ def _fetch_poster_now(source: str, item_id: int | str, settings, cached: Path) -
         _save_poster(cached, data)
         return True
 
+    if source == "chaptarr":
+        where = bookdetails.cover(settings, str(item_id))
+        return where is not None and _download_poster(*where, cached)
+
     arr_config = {"sonarr": settings.sonarr, "radarr": settings.radarr}.get(source)
     if arr_config is None or not arr_config.url:
         return False
@@ -1131,16 +1135,19 @@ def _fetch_poster_now(source: str, item_id: int | str, settings, cached: Path) -
     # beside it as poster-500.jpg, which is the one to use; the original is
     # the fallback.
     base = f"{arr_config.url.rstrip('/')}/api/v3/mediacover/{item_id}"
-    for name in ("poster-500.jpg", "poster.jpg"):
-        try:
-            with POSTER_FETCHES:
-                resp = httpx.get(f"{base}/{name}", headers={"X-Api-Key": arr_config.api_key},
-                                 timeout=20.0, follow_redirects=True)
-            if resp.status_code == 200 and resp.content:
-                _save_poster(cached, resp.content)
-                return True
-        except Exception:  # noqa: BLE001
-            continue
+    headers = {"X-Api-Key": arr_config.api_key}
+    return any(_download_poster(f"{base}/{name}", headers, cached) for name in ("poster-500.jpg", "poster.jpg"))
+
+
+def _download_poster(url: str, headers: dict, cached: Path) -> bool:
+    try:
+        with POSTER_FETCHES:
+            resp = httpx.get(url, headers=headers, timeout=20.0, follow_redirects=True)
+        if resp.status_code == 200 and resp.content:
+            _save_poster(cached, resp.content)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     return False
 
 
@@ -1787,14 +1794,27 @@ def audiobook_folders(path: str = ""):
 
 
 @app.get("/api/audiobooks")
-def audiobook_library(refresh: bool = False):
+def audiobook_library(refresh: bool = False, saved: bool = False):
+    """The saved list at once; a new one is made meanwhile, unless `saved`."""
     settings = config.load()
     if not settings.chaptarr.enabled:
         return {"items": [], "enabled": False}
     try:
-        return {"items": audiobooks.catalog(settings, refresh=refresh), "enabled": True}
+        listing = {**bookshelf.view(settings, refresh=refresh, saved_only=saved), "enabled": True}
     except (arr.ArrError, ValueError, OSError) as exc:
         raise HTTPException(502, str(exc))
+    # Plain JSON already: FastAPI's own conversion takes seconds on 5,000 files.
+    return Response(json.dumps(listing), media_type="application/json")
+
+
+@app.get("/api/audiobooks/progress")
+def audiobook_progress():
+    return bookshelf.progress(config.load())
+
+
+@app.get("/api/audiobooks/book/{book_id}")
+def audiobook_details(book_id: int):
+    return {"overview": bookdetails.known(book_id).get("overview", "")}
 
 
 @app.post("/api/audiobooks/jobs")

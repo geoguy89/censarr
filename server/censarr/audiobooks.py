@@ -19,9 +19,10 @@ import tempfile
 import threading
 import time
 import httpx
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import arr, asr, config, db, judge, media, words
+from . import arr, asr, bookdetails, config, db, judge, media, words
 
 FORMATS = {".m4b", ".mp3", ".m4a"}
 CHUNK_SECONDS = 300
@@ -32,6 +33,8 @@ COLLAPSED_WORD_PAD = .15  # each side of a word Whisper gave no length
 # still read every time.
 ROWS_TTL = 300
 CONFIRM_BATCH = 100
+AUTHORS_AT_ONCE = 4     # requests to Chaptarr
+FOLDERS_AT_ONCE = 8     # slow Unraid shares answer these side by side
 
 
 class Chaptarr(arr.Client):
@@ -51,8 +54,8 @@ class Chaptarr(arr.Client):
         self._timeout = min(15, remaining)
         return super()._get(path, **params)
 
-    def files(self):
-        return self._within_budget(self._discover)
+    def files(self, progress=None):
+        return self._within_budget(lambda: self._discover(progress))
 
     def files_by_id(self, ids):
         """Current records for exactly these files, or an ArrError."""
@@ -79,7 +82,7 @@ class Chaptarr(arr.Client):
             self.__dict__.pop("_http", None)
             self.__dict__.pop("_deadline", None)
 
-    def _discover(self):
+    def _discover(self, progress=None):
         # Readarr-compatible bookfile endpoint. Some versions require bookId.
         try:
             rows = self._get("bookfile")
@@ -98,18 +101,27 @@ class Chaptarr(arr.Client):
             if not exc.discovery_fallback:
                 raise
             return self._files_by_book()
+        ids = [author["id"] for author in self._rows(authors, "author") if author.get("id")]
         files = []
-        for author in self._rows(authors, "author"):
-            if not author.get("id"):
-                continue
+        with ThreadPoolExecutor(AUTHORS_AT_ONCE) as pool:
             try:
-                rows = self._get("bookfile", authorId=author["id"])
-            except arr.ArrError as exc:
-                if not exc.discovery_fallback:
-                    raise
-                rows = self._files_by_book(authorId=author["id"])
-            files.extend(self._rows(rows, "file"))
+                for done, rows in enumerate(pool.map(self._files_by_author, ids), 1):
+                    files.extend(rows)
+                    if progress:
+                        progress("chaptarr", done, len(ids))
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
         return files
+
+    def _files_by_author(self, author_id):
+        try:
+            rows = self._get("bookfile", authorId=author_id)
+        except arr.ArrError as exc:
+            if not exc.discovery_fallback:
+                raise
+            rows = self._files_by_book(authorId=author_id)
+        return self._rows(rows, "file")
 
     def _files_by_book(self, **params):
         books = self._get("book", **params)
@@ -366,12 +378,12 @@ def _rows_key(settings):
     return settings.chaptarr.url, settings.chaptarr.api_key
 
 
-def chaptarr_rows(settings, refresh=False):
+def chaptarr_rows(settings, refresh=False, progress=None):
     key = _rows_key(settings)
     with _ROWS_LOCK:
         if not refresh and _ROWS["key"] == key and time.monotonic() - _ROWS["at"] < ROWS_TTL:
             return _ROWS["rows"]
-        rows = tuple(Chaptarr(*key).files())
+        rows = tuple(Chaptarr(*key).files(progress))
         # An empty answer may be a library still loading; ask again next time.
         _ROWS.update(key=key if rows else None, at=time.monotonic(), rows=rows)
         return rows
@@ -440,10 +452,11 @@ class _Listing:
             raise ValueError("Audiobook is not a regular file")
         return path, found
 
+    def has_record(self, path):
+        return self._backed_up is None or folder_id(path) in self._backed_up
+
     def record(self, path):
-        if self._backed_up is not None and folder_id(path) not in self._backed_up:
-            return {}
-        return read_manifest(path)
+        return read_manifest(path) if self.has_record(path) else {}
 
     def writable(self, path, found):
         folder = path.parent
@@ -453,69 +466,145 @@ class _Listing:
         return bool(found.st_mode & 0o222) and self._writable[folder]
 
 
-def catalog(settings, refresh=False, only=None):
+def _state(listing, path, found):
+    """What is on disk for one audiobook, and what Cens-arr has done to it."""
+    available = found is not None
+    sig, restore, hits, error, original, writable = None, False, 0, "", "", False
+    status = "missing"
+    if available:
+        try:
+            sig = stat_signature(found)
+            record = listing.record(path)
+            status, restore = status_for(path, record, sig)
+            hits = record.get("muted", 0)
+            original = record.get("original", "") if status in ("censored", "scanned", "restored") else ""
+            writable = listing.writable(path, found)
+        except FileNotFoundError:
+            available = False
+        except (ValueError, OSError, KeyError, TypeError, RuntimeError):
+            status = "review required"
+            error = "File or backup state could not be verified; left untouched"
+    return {"available": available, "signature": sig, "status": status, "can_restore": restore,
+            "scan_hits": hits, "error": error, "original_revision": original,
+            "size": sig[0] if available and sig else 0, "writable": writable}
+
+
+def latest_jobs():
+    """The newest job for each audiobook, by path."""
+    rows = db.connect().execute(
+        "SELECT path, id, status, muted, action, audiobook_signature FROM job "
+        "WHERE kind='audiobook' ORDER BY id").fetchall()
+    return {row["path"]: {k: row[k] for k in row.keys() if k != "path"} for row in rows}
+
+
+def _finished(item, job):
+    """An item with its job, and what can be done to it now."""
+    whole = {**item, "job": job, "actions": eligible_actions(
+        item["status"], item["available"], item["can_restore"], job, item["writable"])}
+    return {**whole, "selection_token": selection_token(whole)}
+
+
+def up_to_date(items, settings):
+    """A saved list with everything Cens-arr itself may have changed since."""
+    listing, jobs, fresh = _Listing(settings), latest_jobs(), []
+    for item in items:
+        path = Path(item["path"])
+        if listing.has_record(path) or item["status"] not in ("unscanned", "missing"):
+            try:
+                item = {**item, **_state(listing, *listing.find(item["path"]))}
+            except ValueError:
+                continue
+        fresh.append(_finished(item, jobs.get(item["path"])))
+    return fresh
+
+
+def _in_order(items):
+    return sorted(items, key=lambda i: (i["title"].lower(), i["name"]))
+
+
+def retitled(items):
+    """The same list under the titles Chaptarr has given since."""
+    return _in_order({**i, "title": bookdetails.known(i["book_id"]).get("title") or i["title"]} for i in items)
+
+
+def _seconds(row, size):
+    """Roughly how long a file plays, from its size and bit rate."""
+    info = row.get("mediaInfo")
+    rate = str(info.get("audioBitRate") or "") if isinstance(info, dict) else ""
+    number = rate.split(" ")[0]
+    kbps = int(number) if number.isascii() and number.isdigit() else 0
+    return round(size * 8 / (kbps * 1000)) if kbps >= 8 else 0
+
+
+def _look(listing, rows, progress):
+    """(path, state on disk) for each row that is an audiobook in the library.
+
+    Folders are looked at side by side, each by one thread, so what is
+    remembered about a folder is never worked out twice.
+    """
+    folders = {}
+    for at, row in enumerate(rows):
+        folders.setdefault(os.path.dirname(row["path"]), []).append(at)
+
+    def folder(places):
+        found = {}
+        for at in places:
+            try:
+                path, status = listing.find(rows[at]["path"])
+            except ValueError:
+                continue
+            found[at] = (path, _state(listing, path, status))
+        return len(places), found
+
+    seen, done = {}, 0
+    with ThreadPoolExecutor(FOLDERS_AT_ONCE) as pool:
+        for count, found in pool.map(folder, folders.values()):
+            seen.update(found)
+            done += count
+            if progress:
+                progress("files", done, len(rows))
+    return seen
+
+
+def catalog(settings, refresh=False, only=None, progress=None):
     """Every approved audiobook, or with `only` just those ids, confirmed now."""
     listing = _Listing(settings)
     folders = settings.audiobook_discovery == "folders"
     if folders:
         rows = folder_files(settings)
     else:
-        rows = chaptarr_rows(settings, refresh) if only is None else confirmed_rows(settings, only)
+        rows = chaptarr_rows(settings, refresh, progress) if only is None else confirmed_rows(settings, only)
+    rows = [row for row in rows
+            if isinstance(row.get("id"), (int, str)) and not isinstance(row.get("id"), bool) and row["id"]
+            and (only is None or str(row["id"]) in only) and isinstance(row.get("path"), str)]
+    looked = _look(listing, rows, progress)
+    jobs = latest_jobs()
     items = []
     seen = set()
     seen_paths = set()
-    for row in rows:
-        if not isinstance(row.get("id"), (int, str)) or isinstance(row.get("id"), bool):
-            continue
-        if not row.get("id") or str(row["id"]) in seen or (only is not None and str(row["id"]) not in only):
-            continue
-        value = row.get("path")
-        if not isinstance(value, str):
-            continue
+    for at, row in enumerate(rows):
         # Explicit root selection + audio extension; never process ebooks.
-        try:
-            path, found = listing.find(value)
-        except ValueError:
+        if at not in looked or str(row["id"]) in seen:
             continue
+        path, state = looked[at]
         if str(path) in seen_paths:
             continue
         seen.add(str(row["id"]))
         seen_paths.add(str(path))
-        available = found is not None
-        sig, restore, hits, error, original, writable = None, False, 0, "", "", False
-        status = "missing"
-        if available:
-            try:
-                sig = stat_signature(found)
-                record = listing.record(path)
-                status, restore = status_for(path, record, sig)
-                hits = record.get("muted", 0)
-                original = record.get("original", "") if status in ("censored", "scanned", "restored") else ""
-                writable = listing.writable(path, found)
-            except FileNotFoundError:
-                available = False
-            except (ValueError, OSError, KeyError, TypeError, RuntimeError):
-                status = "review required"
-                error = "File or backup state could not be verified; left untouched"
-        title = row.get("_book_title") or ((row.get("book") or {}).get("title") if isinstance(row.get("book"), dict) else "")
+        title = (bookdetails.known(row.get("bookId")).get("title") or row.get("_book_title")
+                 or (row["book"].get("title") if isinstance(row.get("book"), dict) else ""))
         if not isinstance(title, str):
             title = ""
-        job = next((dict(j) for j in db.connect().execute(
-            "SELECT id, status, muted, action, audiobook_signature FROM job WHERE path=? AND kind='audiobook' ORDER BY id DESC LIMIT 1", (str(path),))), None)
         root_level = path.parent in listing.roots
         group = ("chaptarr:" + str(row["bookId"]) + ":" + str(row.get("editionId") or "")
                  if row.get("bookId") else "folder:" + folder_id(path if root_level else path.parent))
-        item = {"id": str(row["id"]), "source": "audiobook-folder" if folders else "chaptarr",
-                "book_id": row.get("bookId"), "edition_id": row.get("editionId"),
-                "group": group, "title": title or (path.stem if root_level else path.parent.name), "name": path.name,
-                "path": str(path), "available": available, "signature": sig, "status": status,
-                "can_restore": restore, "scan_hits": hits, "job": job, "error": error, "original_revision": original,
-                "size": sig[0] if available and sig else 0,
-                "writable": writable,
-                "actions": eligible_actions(status, available, restore, job, writable)}
-        item["selection_token"] = selection_token(item)
-        items.append(item)
-    return sorted(items, key=lambda i: (i["title"].lower(), i["name"]))
+        items.append(_finished(
+            {"id": str(row["id"]), "source": "audiobook-folder" if folders else "chaptarr",
+             "book_id": row.get("bookId"), "edition_id": row.get("editionId"),
+             "group": group, "title": title or (path.stem if root_level else path.parent.name),
+             "name": path.name, "path": str(path), "seconds": _seconds(row, state["size"]), **state},
+            jobs.get(str(path))))
+    return _in_order(items)
 
 
 def auto_queue(settings, previous):
@@ -749,7 +838,9 @@ def listen(source, work, settings, cache, pipeline, duration):
             if min(duration,b) > max(0,a):
                 chunk.append({**w,"start":max(0,a),"end":min(duration,b)})
         merge_chunk_words(all_words, chunk, start, duration)
-        report(min(duration, start+CHUNK_SECONDS)/duration)
+        heard = min(duration, start+CHUNK_SECONDS)
+        report(heard/duration)
+        db.update(pipeline.job_id, message=f"heard {heard/3600:.1f} of {duration/3600:.1f} hours")
     return sorted(({k:v for k,v in w.items() if k != "_owner"} for w in all_words),
                   key=lambda w:(w["start"],w["end"]))
 
@@ -838,6 +929,13 @@ def replace_verified(output, path, settings, expected, checksum):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _allowed_for(job, path, settings):
+    """Words left alone in this book. Books were once listed by folder name,
+    so a choice saved under that name still counts."""
+    names = {job["title"], path.parent.name}
+    return [w for name in names for w in settings.allow_words_by_title.get(name, [])]
 
 
 def run(job, settings, cache, pipeline):
@@ -945,7 +1043,7 @@ def run(job, settings, cache, pipeline):
             pipeline._stage(job["id"], "matching", "checking profanity rules")
             matcher = words.Matcher(categories=tuple(settings.categories),
                                     never=frozenset(words.NEVER) | {w.lower() for w in settings.allow_words}
-                                    | {w.lower() for w in settings.allow_words_by_title.get(job["title"], [])},
+                                    | {w.lower() for w in _allowed_for(job, path, settings)},
                                     extra=tuple(settings.custom_words),
                                     context_words=frozenset(settings.check_in_context))
             pipeline._stage(job["id"], "judging", "checking ambiguous words")

@@ -21,7 +21,7 @@ os.environ.setdefault("CENSARR_DB", str(_BOOT / "censarr.sqlite"))
 os.environ.setdefault("CENSARR_CACHE", str(_BOOT / "cache"))
 os.environ.setdefault("CENSARR_WEB", str(ROOT / "web"))
 
-from censarr import audiobooks, config, db, media  # noqa: E402
+from censarr import audiobooks, bookshelf, config, db, media  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
@@ -43,10 +43,15 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_schema_ready", False)
     media.set_clean_title(media.DEFAULT_CLEAN_TITLE)
     audiobooks.forget_rows()
+    bookshelf.forget()
+    # Tests look at one finished list, not at an update still running.
+    monkeypatch.setattr(bookshelf, "WAIT_WITH_LIST", 30)
+    monkeypatch.setattr(bookshelf, "WAIT_WITHOUT", 30)
     # Library lists are cached in the app for a minute; each test starts clean.
     if "censarr.main" in sys.modules:
         sys.modules["censarr.main"].forget_listings()
     yield tmp_path
+    bookshelf.forget()
     media.set_clean_title(media.DEFAULT_CLEAN_TITLE)
 
 

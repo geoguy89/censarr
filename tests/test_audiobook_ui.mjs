@@ -11,7 +11,7 @@ function fixture(items = []) {
   const element = sel => {
     if (!elements.has(sel)) elements.set(sel, {
       value: sel === '#book-filter' ? 'all' : '', textContent: '', innerHTML: '',
-      disabled: false, addEventListener() {}, open: true
+      disabled: false, addEventListener() {}, setAttribute() {}, open: true
     });
     return elements.get(sel);
   };
@@ -22,7 +22,8 @@ function fixture(items = []) {
     size: n => n ? n+' bytes' : '', state: {view:'queue'}, poll(){},
     toast(){}, setBusy(){}, ask: async ()=>'yes',
     api: async (path,opts) => { calls.push({path,opts}); return {queued:2,skipped:0}; },
-    fixtureItems: items,
+    fixtureItems: items, document: {}, empty: () => 'nothing', loading: () => '',
+    localStorage: { getItem: () => 'list', setItem() {} },
   });
   vm.runInContext(controller, context);
   vm.runInContext('bookItems = fixtureItems; bookReady=true; renderBooks();', context);
@@ -39,7 +40,7 @@ test('groups multipart files, naturally sorts, escapes metadata and hides unsafe
   assert.ok(html.indexOf('Part 2') < html.indexOf('Part 10'));
   assert.ok(html.includes('Book &lt;script&gt;'));
   assert.ok(!html.includes('data-book-id="c"'));
-  assert.equal(f.elements.get('#book-status').textContent,'2 books · 3 files');
+  assert.equal(f.elements.get('#book-count').textContent,'2 books · 3 files');
 });
 test('bulk action uses exactly the displayed eligible revision tokens', async () => {
   const f = fixture([row('a','Part 10'),row('b','Part 2'),row('c','Censored','two',{actions:['restore']})]);

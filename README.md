@@ -782,6 +782,13 @@ Docker host, by the name `chaptarr` and next to your other services, all on port
 up the API key when Chaptarr does not ask local addresses to log in; otherwise paste
 the key once. Choose the audiobook folder from the ones mounted into this container.
 Keep the persistent `/config` volume separate from media directories. For large libraries consider a dedicated volume mounted at `/config/audiobook-backups` to avoid filling the appdata pool.
+
+The Audiobooks page shows the last list at once and updates it in the background. The
+first list of a large library can take a while. Titles, authors, series, narrators,
+descriptions and covers come from Chaptarr. The list and details are kept in
+`/config/audiobook-list.json` and `/config/audiobook-details.json`; both can be deleted
+and are made again.
+
 If the Chaptarr catalog is slow or unavailable, select **The audiobook folder**
 under *More options*. This explicitly scans only supported
 audio files in the configured roots, including files Chaptarr has not
