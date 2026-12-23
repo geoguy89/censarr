@@ -1765,14 +1765,15 @@ def audiobook_connect(payload: dict | None = None):
         return {"found": True, "connected": False, "url": found["url"]}
     client = audiobooks.Chaptarr(found["url"], found["key"])
     try:
-        about, folders = client.test(), chaptarr_setup.library_folders(client)
+        about = client.test()
+        folders, missing = chaptarr_setup.library_folders(client)
     except arr.ArrError as exc:
         raise HTTPException(502, str(exc))
     current = config.load()
     current.chaptarr.url, current.chaptarr.api_key = found["url"], found["key"]
     config.save(current)
     return {"found": True, "connected": True, "url": found["url"],
-            "version": about["version"], "folders": folders}
+            "version": about["version"], "folders": folders, "missing": missing}
 
 
 @app.get("/api/audiobooks/folders")

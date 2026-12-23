@@ -77,12 +77,12 @@ def find(settings, typed: str = "") -> dict | None:
     return next((f for f in found if f["key"]), found[0] if found else None)
 
 
-def library_folders(client) -> list[str]:
-    """Chaptarr's audiobook folders that also exist here."""
+def library_folders(client) -> tuple[list[str], list[str]]:
+    """Chaptarr's audiobook folders: those that exist here, and those not mounted."""
     rows = [r for r in (client._get("rootfolder") or []) if r.get("path")]
     chosen = [r for r in rows if r.get("isEffectiveDefaultAudiobook")] or rows
-    return [p for p in dict.fromkeys(str(Path(r["path"])) for r in chosen)
-            if usable(Path(p))]
+    paths = list(dict.fromkeys(str(Path(r["path"])) for r in chosen))
+    return [p for p in paths if usable(Path(p))], [p for p in paths if not Path(p).is_dir()]
 
 
 def usable(path: Path) -> bool:

@@ -117,6 +117,8 @@ services:
       # The right-hand side must be the path your library reports.
       # If Plex or Sonarr says /data/media/tv/..., mount it as /data.
       - /path/to/media:/data
+      # Optional, for audiobooks: the path Chaptarr reports, with write access.
+      # - /path/to/audiobooks:/audiobooks:rw
     environment:
       - TZ=America/New_York
 ```
@@ -762,10 +764,23 @@ MIT — see [LICENSE](LICENSE).
 ## Experimental audiobook support (Chaptarr)
 
 The Audiobooks page is independent of the Movies/Shows library source. In
-**Settings → Audiobooks**, turn audiobooks on. Cens-arr looks for Chaptarr on the
+**Settings → Audiobooks**, turn audiobooks on.
+
+First, share your audiobooks folder with the container, at the path Chaptarr reports:
+
+```yaml
+volumes:
+  - /path/to/audiobooks:/audiobooks:rw
+```
+
+On Unraid, edit the container and fill in **Audiobooks**, or use **Add another Path** if
+your template is older. Censoring replaces the file, so it needs write access (`:rw`). With
+read-only access (`:ro`) you can scan but not censor.
+
+Cens-arr looks for Chaptarr on the
 Docker host, by the name `chaptarr` and next to your other services, all on port 8789. It picks
 up the API key when Chaptarr does not ask local addresses to log in; otherwise paste
-the key once. Choose the audiobook folder from the ones mounted into this container. Mount read-only for the first scan pilot; switch to read/write only when ready to test in-place censorship.
+the key once. Choose the audiobook folder from the ones mounted into this container.
 Keep the persistent `/config` volume separate from media directories. For large libraries consider a dedicated volume mounted at `/config/audiobook-backups` to avoid filling the appdata pool.
 If the Chaptarr catalog is slow or unavailable, select **The audiobook folder**
 under *More options*. This explicitly scans only supported

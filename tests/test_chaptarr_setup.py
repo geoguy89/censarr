@@ -26,7 +26,8 @@ def chaptarr(tmp_path_factory, monkeypatch):
 def test_connect_saves_the_key_without_showing_it(home, client, chaptarr):
     answer = client.post("/api/audiobooks/connect", json={})
     assert answer.json() == {"found": True, "connected": True, "url": chaptarr.url,
-                             "version": "1.0", "folders": [str(chaptarr.books)]}
+                             "version": "1.0", "folders": [str(chaptarr.books)],
+                             "missing": ["/not/mounted/here"]}
     assert "found-key" not in answer.text
     saved = config.load().chaptarr
     assert (saved.url, saved.api_key, saved.enabled) == (chaptarr.url, "found-key", False)

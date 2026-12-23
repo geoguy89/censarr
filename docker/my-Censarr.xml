@@ -73,6 +73,9 @@
   <Config Name="Media" Target="/data" Default="/mnt/user/data" Mode="rw"
           Description="The CONTAINER PATH must be what your library reports. Sonarr and Plex in containers usually report /data/media/..., so /data is right for them. Cens-arr opens those paths unchanged - there is no path rewriting."
           Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data</Config>
+  <Config Name="Audiobooks" Target="/audiobooks" Default="" Mode="rw"
+          Description="Optional: your audiobooks folder. The CONTAINER PATH must be what Chaptarr reports, usually /audiobooks. Censoring replaces the file, so it needs Read/Write; Read Only is enough to scan. Leave empty if you do not use audiobooks."
+          Type="Path" Display="always" Required="false" Mask="false"></Config>
   <Config Name="TZ" Target="TZ" Default="America/New_York" Mode=""
           Description="Timezone." Type="Variable"
           Display="always" Required="false" Mask="false">America/New_York</Config>

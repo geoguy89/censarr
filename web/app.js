@@ -2096,6 +2096,7 @@ function fillSettings(s) {
   $('#books-result').textContent = '';
   $('#books-connect-result').textContent = '';
   $('#books-manual').open = false;
+  showMissingMount();
   $('#books-more').open = s.audiobook_discovery === 'folders';
   clearErrors();
   form._filled = true;
@@ -2229,6 +2230,16 @@ function setBackupDays(days) {
   select.value = value;
 }
 
+/* Docker has to share the folder before it can be picked here. */
+function showMissingMount(paths = []) {
+  const line = $('#books-mount-missing');
+  line.hidden = !paths.length;
+  line.textContent = paths.length
+    ? `Chaptarr keeps its audiobooks in ${paths.join(' and ')}, which this container cannot see yet.` : '';
+  $$('[data-books-path]').forEach((el) => { el.textContent = paths[0] || '/audiobooks'; });
+  $('#books-mount').open = paths.length > 0;
+}
+
 /* The server finds Chaptarr and saves its key; the page only hears where. */
 async function connectChaptarr() {
   const btn = $('#books-connect');
@@ -2262,6 +2273,7 @@ async function connectChaptarr() {
     loaded.chaptarr.url = data.url; loaded.chaptarr.api_key = kept;
     snapshot = JSON.stringify(loaded);
     if (!bookFolders().length) setBookFolders(data.folders);
+    showMissingMount(data.missing);
     renderAudiobookSource();
     markDirty();
     showResult(result, true, `Connected to Chaptarr ${data.version} at ${data.url}`);
@@ -2282,7 +2294,7 @@ async function openFolder(path) {
     const row = (to, icon, label) => `<li><button type="button" data-folder="${esc(to)}"><svg class="i"><use href="#${icon}"/></svg>${esc(label)}</button></li>`;
     list.innerHTML = (data.parent === null ? '' : row(data.parent, 'i-up', 'Up one level'))
       + data.folders.map((f) => row(f.path, 'i-folder', f.name)).join('');
-    if (!data.folders.length) list.innerHTML += '<li class="muted">No folders in here</li>';
+    if (!data.folders.length) list.innerHTML += `<li class="muted">${data.path ? 'No folders in here' : 'No folders are shared with this container yet'}</li>`;
     list.scrollTop = 0;
     list.querySelector('button')?.focus();
   } catch (err) { $('#folders-error').textContent = err.message; }
@@ -2470,6 +2482,7 @@ $('#books-test').addEventListener('click', async () => {
       data.api_error || '',
       data.ok ? (data.write_ready ? 'Ready to scan and censor' : 'Ready to scan. Censoring needs a folder Cens-arr can write to.') : '',
       ...(data.chaptarr_roots || []).map((r) => `Chaptarr's folder: ${r.path}`),
+      data.roots.some((r) => !r.readable) ? 'See “Folder not in the list?” above for adding it to the container.' : '',
       ...data.roots.map((r) => `${r.path}: ${!r.readable ? 'missing or unreadable' : r.writable ? 'can read and write' : 'read-only'}`),
     ].filter(Boolean).join('\n'));
   } catch (err) { showResult(result, false, err.message); }

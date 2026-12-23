@@ -756,6 +756,21 @@
                 <textarea name="audiobook_roots" hidden></textarea>
                 <button type="button" class="btn secondary sm" id="books-add">Choose folder</button>
                 <p class="error-text" data-error-for="audiobook_roots"></p>
+                <details class="explain" id="books-mount">
+                  <summary>Folder not in the list? Add it to the container</summary>
+                  <p id="books-mount-missing" hidden></p>
+                  <p>Cens-arr only sees folders that Docker shares with it, so your
+                    audiobooks need their own path on this container.</p>
+                  <p><strong>Unraid:</strong> on the Docker tab, click this container and
+                    choose Edit. Fill in Audiobooks, or use “Add another Path”. The container
+                    path is <code data-books-path>/audiobooks</code>, the host path is your
+                    audiobooks folder and the access mode is Read/Write.</p>
+                  <p><strong>Docker Compose:</strong> add this under <code>volumes</code>, then
+                    recreate the container:<br>
+                    <code>- /path/to/audiobooks:<span data-books-path>/audiobooks</span>:rw</code></p>
+                  <p>The container path must match the one Chaptarr uses. Censoring needs
+                    write access. Read-only is enough to scan.</p>
+                </details>
               </div>
               <div class="service">
                 <div class="fields two"><div class="field"><label for="f-books-days">Keep original files</label>
@@ -926,6 +941,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=19"></script>
+<script src="/static/app.js?v=20"></script>
 </body>
 </html>

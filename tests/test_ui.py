@@ -812,6 +812,7 @@ def test_turning_audiobooks_on_connects_chaptarr_by_itself(desk, demo, monkeypat
     page.locator("#books-connect-result.good", has_text="Connected to Chaptarr").wait_for()
     page.locator("#books-folders", has_text=root).wait_for()
     assert "demo-key" not in page.content()
+    assert page.locator("#books-mount").get_attribute("open") is None
     page.locator("#settings-save").click()
     page.locator(".toast", has_text="Settings saved").wait_for()
     saved = config.load()
@@ -833,6 +834,23 @@ def test_a_login_on_chaptarr_asks_for_the_key(desk, demo, monkeypatch):
     page.locator("#books-connect").click()
     page.locator("#books-connect-result.good", has_text="Save to keep it").wait_for()
     assert page.locator("#f-chaptarr-url").input_value() == url
+
+
+@pytest.mark.parametrize("size", ["desk", "phone"])
+def test_an_unmounted_audiobook_folder_explains_the_mount(request, size, demo, monkeypatch):
+    p = request.getfixturevalue(size)
+    url = demo.audiobook_settings()["chaptarr"].url
+    demo.chaptarr.route("GET", "/api/v1/rootfolder", [{"path": "/books/audio"}])
+    monkeypatch.setattr(chaptarr_setup, "candidates", lambda s, typed="": [url])
+    page = p.go("settings/audiobooks")
+    page.locator("#s-audiobooks .switch", has_text="Turn on audiobooks").click()
+    page.locator("#books-mount-missing", has_text="/books/audio, which this container cannot see").wait_for()
+    note = page.locator("#books-mount")
+    assert note.get_attribute("open") is not None
+    assert ":/books/audio:rw" in note.inner_text()
+    assert page.locator("#books-folders li").count() == 0
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    assert p.errors == []
 
 
 def test_an_unlisted_number_of_days_still_shows(desk, demo, tmp_path):
