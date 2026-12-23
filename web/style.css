@@ -737,3 +737,21 @@ details.menu .menu-list .note { font-size: .78rem; color: var(--muted); padding:
   .book-toolbar .fields.two { grid-template-columns: minmax(0, 1fr); }
   .book-group { padding: 12px; }
 }
+
+details.plain { margin: 12px 0 18px; }
+details.plain summary { cursor: pointer; color: var(--muted); font-size: .9rem; padding: 6px 0; }
+details.plain[open] summary { margin-bottom: 10px; }
+.folder-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.folder-list:empty { display: none; }
+.folder-list li { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 4px 4px 12px; margin-bottom: 8px; }
+.folder-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folder-list.pick { max-height: 45vh; overflow: auto; margin-top: 12px; }
+.folder-list.pick li { border: 0; padding: 0; margin: 0; }
+.folder-list.pick button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.folder-list.pick button:hover { background: var(--line); }
+.folder-path { color: var(--muted); overflow-wrap: anywhere; margin: 6px 0 0; }
+#books-body .service h3 { margin-bottom: 8px; }
+#books-body .service .test-row, #books-body details.plain { margin-bottom: 8px; }
+#books-folders-h + .hint { margin: 0 0 10px; }
+#books-body .service .fields { margin-top: 0; }
+#books-originals { margin-bottom: 20px; }

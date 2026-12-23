@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import env
-from . import arr, auth, config, db, judge, library, media, validate, words, audiobooks
+from . import arr, auth, config, db, judge, library, media, validate, words, audiobooks, chaptarr_setup
 from . import worker as watching
 from .worker import Worker
 
@@ -1691,8 +1691,22 @@ def add_jobs(payload: dict):
     return {"queued": len(added), "already_queued": skipped, "ids": added}
 
 
+def _chaptarr_answers(payload: dict, settings) -> dict:
+    address, problem = validate.url(payload.get("url"), "Chaptarr address")
+    if problem:
+        return {"ok": False, "api_error": problem}
+    try:
+        about = audiobooks.Chaptarr(address, _typed_secret(
+            payload.get("api_key"), settings.chaptarr.api_key)).test()
+    except arr.ArrError as exc:
+        return {"ok": False, "api_error": str(exc)}
+    return {"ok": True, "chaptarr": about}
+
+
 @app.post("/api/audiobooks/check")
 def audiobook_check(payload: dict):
+    if payload.get("connection_only"):
+        return _chaptarr_answers(payload, config.load())
     settings = config.load()
     validated, errors = validate.check({"audiobook_roots": payload.get("roots", settings.audiobook_roots)})
     if errors:
@@ -1723,6 +1737,52 @@ def audiobook_check(payload: dict):
             result.update(ok=False, api_error=str(exc))
     result["write_ready"] = result["write_ready"] and result["ok"]
     return result
+
+
+@app.post("/api/audiobooks/connect")
+def audiobook_connect(payload: dict | None = None):
+    """Find Chaptarr and save its address and key.
+
+    Saved here rather than handed to the page: Chaptarr gives this container a
+    key it might not give whoever is looking at the page.
+    """
+    typed, problem = validate.url((payload or {}).get("url"), "Chaptarr address")
+    if problem:
+        return _refuse({"chaptarr.url": problem})
+    settings = config.load()
+    saved = settings.chaptarr
+    if saved.url and saved.api_key and typed in ("", saved.url):
+        found = {"url": saved.url, "key": saved.api_key}
+        try:
+            audiobooks.Chaptarr(saved.url, saved.api_key).test()
+        except arr.ArrError:
+            found = chaptarr_setup.find(settings, typed)
+    else:
+        found = chaptarr_setup.find(settings, typed)
+    if not found:
+        return {"found": False}
+    if not found["key"]:
+        return {"found": True, "connected": False, "url": found["url"]}
+    client = audiobooks.Chaptarr(found["url"], found["key"])
+    try:
+        about, folders = client.test(), chaptarr_setup.library_folders(client)
+    except arr.ArrError as exc:
+        raise HTTPException(502, str(exc))
+    current = config.load()
+    current.chaptarr.url, current.chaptarr.api_key = found["url"], found["key"]
+    config.save(current)
+    return {"found": True, "connected": True, "url": found["url"],
+            "version": about["version"], "folders": folders}
+
+
+@app.get("/api/audiobooks/folders")
+def audiobook_folders(path: str = ""):
+    try:
+        return chaptarr_setup.browse(config.load(), _visible_roots(), path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(400, "That folder could not be opened")
 
 
 @app.get("/api/audiobooks")

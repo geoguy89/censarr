@@ -254,6 +254,7 @@ class Demo:
                              "path": str(path), "book": {"title": title}})
         self.chaptarr = service = Stub().start()
         service.route("GET", "/api/v1/system/status", {"appName": "Chaptarr (demo)", "version": "0.9.demo"})
+        service.route("GET", "/initialize.json", {"apiKey": "demo-key", "apiRoot": "/api/v1"})
         service.route("GET", "/api/v1/rootfolder", [{"path": str(root)}])
         service.route("GET", "/api/v1/author", [{"id": 1}])
         by_id = {str(row["id"]): row for row in rows}

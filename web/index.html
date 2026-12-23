@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=9">
+<link rel="stylesheet" href="/static/style.css?v=10">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -30,6 +30,7 @@
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
@@ -729,39 +730,44 @@
                 <input id="f-books-enabled" type="checkbox" name="chaptarr.enabled" role="switch">
                 <span class="track" aria-hidden="true"></span>
                 <span>Turn on audiobooks</span></label></div>
-              <div class="fields two">
-                <div class="field"><label for="f-books-discovery">Where the list of books comes from</label>
-                  <select id="f-books-discovery" name="audiobook_discovery">
-                    <option value="chaptarr">Chaptarr (files it manages)</option>
-                    <option value="folders">The folders below (every supported file)</option>
-                  </select>
-                  <p class="hint" id="books-source-hint"></p>
-                  <p class="error-text" data-error-for="audiobook_discovery"></p></div>
-              </div>
+              <div id="books-body">
               <div class="service" id="books-connection">
                 <h3>Chaptarr</h3>
-                <div class="fields two">
-                  <div class="field"><label for="f-chaptarr-url">Address</label>
-                    <input id="f-chaptarr-url" name="chaptarr.url" inputmode="url" autocomplete="off" placeholder="http://chaptarr:8789">
-                    <p class="error-text" data-error-for="chaptarr.url"></p></div>
-                  <div class="field"><label for="f-chaptarr-key">API key</label>
-                    <input id="f-chaptarr-key" name="chaptarr.api_key" type="password" autocomplete="off">
-                    <p class="hint">Chaptarr → Settings → General.</p>
-                    <p class="error-text" data-error-for="chaptarr.api_key"></p></div>
-                </div>
+                <div class="test-row">
+                  <button type="button" class="btn secondary sm" id="books-connect"><svg class="i"><use href="#i-plug"/></svg><span>Find Chaptarr</span></button>
+                  <span class="test-result" id="books-connect-result" role="status"></span></div>
+                <details class="plain" id="books-manual">
+                  <summary>Enter the address and key myself</summary>
+                  <div class="fields two">
+                    <div class="field"><label for="f-chaptarr-url">Address</label>
+                      <input id="f-chaptarr-url" name="chaptarr.url" inputmode="url" autocomplete="off" placeholder="http://chaptarr:8789">
+                      <p class="error-text" data-error-for="chaptarr.url"></p></div>
+                    <div class="field"><label for="f-chaptarr-key">API key</label>
+                      <input id="f-chaptarr-key" name="chaptarr.api_key" type="password" autocomplete="off">
+                      <p class="hint">Chaptarr → Settings → General.</p>
+                      <p class="error-text" data-error-for="chaptarr.api_key"></p></div>
+                  </div>
+                </details>
               </div>
-              <div class="fields two">
-                <div class="field"><label for="f-books-roots">Audiobook folders</label>
-                  <textarea id="f-books-roots" name="audiobook_roots" rows="2" placeholder="/audiobooks"></textarea>
-                  <p class="hint">One per line, as this container sees them. Cens-arr
-                    only touches audiobooks inside these folders.</p>
-                  <p class="error-text" data-error-for="audiobook_roots"></p></div>
-                <div class="field"><label for="f-books-days">Keep original files for</label>
-                  <div class="unit"><input id="f-books-days" name="audiobook_backup_days" type="number" min="-1" max="3650" step="1"><span>days</span></div>
-                  <p class="hint">-1 keeps them forever. 0 deletes each one once its
-                    censored file is checked, so it can never be restored.</p>
-                  <p class="error-text" data-error-for="audiobook_backup_days"></p></div>
+              <div class="service">
+                <h3 id="books-folders-h">Audiobook folder</h3>
+                <p class="hint">Cens-arr only touches audiobooks in here.</p>
+                <ul class="folder-list" id="books-folders" aria-labelledby="books-folders-h"></ul>
+                <textarea name="audiobook_roots" hidden></textarea>
+                <button type="button" class="btn secondary sm" id="books-add">Choose folder</button>
+                <p class="error-text" data-error-for="audiobook_roots"></p>
               </div>
+              <div class="service">
+                <div class="fields two"><div class="field"><label for="f-books-days">Keep original files</label>
+                  <select id="f-books-days" name="audiobook_backup_days">
+                    <option value="7">For 7 days</option>
+                    <option value="30">For 30 days</option>
+                    <option value="90">For 90 days</option>
+                    <option value="365">For a year</option>
+                    <option value="-1">Forever</option>
+                    <option value="0">Do not keep them</option>
+                  </select>
+                  <p class="error-text" data-error-for="audiobook_backup_days"></p></div></div>
               <details class="explain" id="books-originals">
                 <summary>Where do the originals go?</summary>
                 <p>The censored file takes the original's place in your library,
@@ -774,7 +780,7 @@
                   and choose <strong>Restore original</strong>.</p>
                 <p>The days count from when that book was censored. After that its
                   original is deleted for good, so it can no longer be restored, or
-                  censored again with different words. Changing the number also
+                  censored again with different words. Changing this setting also
                   applies to originals already kept.</p>
                 <p><strong>Why not keep both in the same folder?</strong>
                   Audiobookshelf treats every audio file in a folder as one book, so
@@ -782,15 +788,27 @@
                   by the title inside the file, which both copies share, so it can
                   show them as one album with everything listed twice.</p>
               </details>
-              <div class="test-row"><button type="button" class="btn secondary sm" id="books-test">Check connection and folders</button>
-                <span class="test-result" id="books-result" role="status"></span></div>
+              </div>
               <div class="field"><label class="switch">
                 <input type="checkbox" name="audiobook_auto" role="switch">
                 <span class="track" aria-hidden="true"></span>
                 <span>Censor every audiobook automatically</span></label>
-                <p class="hint">Covers the books you already have and new ones. Leave it
-                  off until you have tried a single book. Turning it off does not
-                  cancel jobs already queued.</p></div>
+                <p class="hint">Leave this off until you have tried one book. It covers
+                  the books you already have and new ones.</p></div>
+              <details class="plain" id="books-more">
+                <summary>More options</summary>
+                <div class="fields two">
+                  <div class="field"><label for="f-books-discovery">Where the list of books comes from</label>
+                    <select id="f-books-discovery" name="audiobook_discovery">
+                      <option value="chaptarr">Chaptarr (files it manages)</option>
+                      <option value="folders">The audiobook folder (every supported file)</option>
+                    </select>
+                    <p class="error-text" data-error-for="audiobook_discovery"></p></div>
+                </div>
+              </details>
+              <div class="test-row"><button type="button" class="btn secondary sm" id="books-test">Check everything</button>
+                <span class="test-result" id="books-result" role="status"></span></div>
+              </div>
             </section>
 
             <!-- --------------------------------------------------- advanced -->
@@ -882,6 +900,18 @@
   </form>
 </dialog>
 
+<!-- Picking a folder this container can see. -->
+<dialog id="folders" class="modal" aria-labelledby="folders-title">
+  <h2 id="folders-title">Choose the audiobook folder</h2>
+  <p class="folder-path" id="folders-path" role="status"></p>
+  <p class="error-text" id="folders-error"></p>
+  <ul class="folder-list pick" id="folders-list"></ul>
+  <div class="modal-actions">
+    <button type="button" class="btn ghost" id="folders-cancel">Cancel</button>
+    <button type="button" class="btn" id="folders-use">Use this folder</button>
+  </div>
+</dialog>
+
 <!-- The overflow of the phone's bottom bar. -->
 <dialog id="more-sheet" class="menu-sheet" aria-label="More">
   <ul>
@@ -896,6 +926,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=17"></script>
+<script src="/static/app.js?v=18"></script>
 </body>
 </html>

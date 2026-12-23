@@ -2004,6 +2004,10 @@ form.addEventListener('change', (e) => {
   if (e.target.name === 'asr_backend') renderAsrBackend();
   if (e.target.name === 'device') renderHardwareNote();
   if (e.target.name === 'audiobook_discovery') renderAudiobookSource();
+  if (e.target.name === 'chaptarr.enabled') {
+    renderAudiobookSource();
+    if (e.target.checked && !F('chaptarr.url').value && F('audiobook_discovery').value === 'chaptarr') connectChaptarr();
+  }
   if (e.target.name === 'censored_audio_priority') renderAudioPriority();
   if (e.target.getAttribute('aria-invalid')) clearError(e.target.name);
   markDirty();
@@ -2071,7 +2075,7 @@ function fillSettings(s) {
   set('chaptarr.url', s.chaptarr.url); set('chaptarr.api_key', s.chaptarr.api_key);
   set('audiobook_discovery', s.audiobook_discovery || 'chaptarr');
   set('audiobook_roots', s.audiobook_roots.join('\n'));
-  set('audiobook_backup_days', s.audiobook_backup_days);
+  setBackupDays(s.audiobook_backup_days);
   F('audiobook_auto').checked = !!s.audiobook_auto;
 
   $('#categories').innerHTML = '<legend class="sr-only">Word lists</legend>' + s.available_categories.map((c) => `
@@ -2090,6 +2094,9 @@ function fillSettings(s) {
   renderAudioPriority();
   renderAudiobookSource();
   $('#books-result').textContent = '';
+  $('#books-connect-result').textContent = '';
+  $('#books-manual').open = false;
+  $('#books-more').open = s.audiobook_discovery === 'folders';
   clearErrors();
   form._filled = true;
   snapshot = JSON.stringify(collect());
@@ -2185,12 +2192,120 @@ function renderAsrBackend() {
 
 function renderAudiobookSource() {
   const folders = F('audiobook_discovery').value === 'folders';
+  $('#books-body').hidden = !F('chaptarr.enabled').checked;
   $('#books-connection').hidden = folders;
-  $('#books-source-hint').textContent = folders
-    ? 'Finds audio files on disk, including ones Chaptarr does not know about.'
-    : 'Mount your books into this container at the paths Chaptarr reports.';
-  $('#books-test').textContent = folders ? 'Check folders' : 'Check connection and folders';
+  const set = F('chaptarr.url').value && F('chaptarr.api_key').value;
+  $('#books-connect span').textContent = set ? 'Check Chaptarr' : 'Find Chaptarr';
+  renderBookFolders();
 }
+
+const bookFolders = () => F('audiobook_roots').value.split('\n').map((line) => line.trim()).filter(Boolean);
+
+function setBookFolders(paths) {
+  F('audiobook_roots').value = [...new Set(paths)].join('\n');
+  renderBookFolders();
+  markDirty();
+}
+
+function renderBookFolders() {
+  const chosen = bookFolders();
+  $('#books-folders').innerHTML = chosen.map((path) => `
+    <li><svg class="i"><use href="#i-folder"/></svg><span>${esc(path)}</span>
+      <button type="button" class="icon-btn" data-drop-folder="${esc(path)}" aria-label="Remove ${esc(path)}"><svg class="i"><use href="#i-x"/></svg></button></li>`).join('');
+  $('#books-add').textContent = chosen.length ? 'Add another folder' : 'Choose folder';
+}
+$('#books-folders').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-drop-folder]');
+  if (!btn) return;
+  setBookFolders(bookFolders().filter((path) => path !== btn.dataset.dropFolder));
+  $('#books-add').focus();
+});
+
+/* A number of days saved before this was a list still has to show. */
+function setBackupDays(days) {
+  const select = F('audiobook_backup_days');
+  const value = String(days ?? 30);
+  if (![...select.options].some((o) => o.value === value)) select.add(new Option(`For ${plural(Number(value), 'day')}`, value));
+  select.value = value;
+}
+
+/* The server finds Chaptarr and saves its key; the page only hears where. */
+async function connectChaptarr() {
+  const btn = $('#books-connect');
+  const result = $('#books-connect-result');
+  const typedKey = F('chaptarr.api_key').value.trim();
+  setBusy(btn, true);
+  result.className = 'test-result'; result.textContent = 'Looking for Chaptarr…';
+  try {
+    if (F('chaptarr.url').value.trim() && typedKey && !/^\*+$/.test(typedKey)) {
+      const p = collect();
+      const data = await api('/api/audiobooks/check', { method: 'POST', body: {
+        roots: [], discovery: 'chaptarr', url: p.chaptarr.url, api_key: p.chaptarr.api_key, connection_only: true } });
+      showResult(result, !!data.chaptarr, data.chaptarr ? `Connected to Chaptarr ${data.chaptarr.version}. Save to keep it.` : data.api_error);
+      return;
+    }
+    const data = await api('/api/audiobooks/connect', { method: 'POST', body: { url: F('chaptarr.url').value.trim() } });
+    if (!data.connected) {
+      $('#books-manual').open = true;
+      if (data.found) F('chaptarr.url').value = data.url;
+      showResult(result, false, data.found
+        ? 'Found Chaptarr, but it asks for a login. Paste its API key below.'
+        : 'Could not find Chaptarr. Enter its address below, then try again.');
+      F(data.found ? 'chaptarr.api_key' : 'chaptarr.url').focus();
+      markDirty();
+      return;
+    }
+    // Already saved, so it is not an unsaved change here.
+    const kept = '********';
+    F('chaptarr.url').value = data.url; F('chaptarr.api_key').value = kept;
+    const loaded = JSON.parse(snapshot);
+    loaded.chaptarr.url = data.url; loaded.chaptarr.api_key = kept;
+    snapshot = JSON.stringify(loaded);
+    if (!bookFolders().length) setBookFolders(data.folders);
+    renderAudiobookSource();
+    markDirty();
+    showResult(result, true, `Connected to Chaptarr ${data.version} at ${data.url}`);
+  } catch (err) { showResult(result, false, err.message); }
+  finally { setBusy(btn, false); }
+}
+$('#books-connect').addEventListener('click', connectChaptarr);
+
+let folderAt = '';
+async function openFolder(path) {
+  const list = $('#folders-list');
+  $('#folders-error').textContent = '';
+  try {
+    const data = await api(`/api/audiobooks/folders?path=${encodeURIComponent(path)}`);
+    folderAt = data.path;
+    $('#folders-path').textContent = data.path || 'Folders mounted into Cens-arr';
+    $('#folders-use').disabled = !data.path;
+    const row = (to, icon, label) => `<li><button type="button" data-folder="${esc(to)}"><svg class="i"><use href="#${icon}"/></svg>${esc(label)}</button></li>`;
+    list.innerHTML = (data.parent === null ? '' : row(data.parent, 'i-up', 'Up one level'))
+      + data.folders.map((f) => row(f.path, 'i-folder', f.name)).join('');
+    if (!data.folders.length) list.innerHTML += '<li class="muted">No folders in here</li>';
+    list.scrollTop = 0;
+    list.querySelector('button')?.focus();
+  } catch (err) { $('#folders-error').textContent = err.message; }
+}
+$('#books-add').addEventListener('click', () => {
+  $('#folders-list').innerHTML = '';
+  $('#folders-use').disabled = true;
+  $('#folders').showModal();
+  openFolder('');
+});
+$('#folders-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-folder]');
+  if (btn) openFolder(btn.dataset.folder);
+});
+$('#folders-cancel').addEventListener('click', () => $('#folders').close());
+$('#folders-use').addEventListener('click', () => {
+  // A folder already covers the ones inside it.
+  const inside = (path, root) => path === root || path.startsWith(`${root}/`);
+  const others = bookFolders().filter((path) => !inside(path, folderAt));
+  if (!others.some((root) => inside(folderAt, root))) others.push(folderAt);
+  setBookFolders(others);
+  $('#folders').close();
+});
 
 /* Two audiobook choices reach files nobody picked, so saving asks first. */
 async function confirmAudiobookPolicy(next, saved) {
@@ -2289,7 +2404,9 @@ function showErrors(errors) {
   });
   // Hidden sections cannot take focus: show the one the error is in.
   if (errors.asr_url) { $$('input[name="asr_backend"]').forEach((r) => { r.checked = r.value === 'remote'; }); renderAsrBackend(); }
-  if (errors['chaptarr.url'] || errors['chaptarr.api_key']) $('#books-connection').hidden = false;
+  if (errors['chaptarr.url'] || errors['chaptarr.api_key']) { $('#books-connection').hidden = false; $('#books-manual').open = true; }
+  if (Object.keys(errors).some((k) => k.startsWith('audiobook_') || k.startsWith('chaptarr.'))) $('#books-body').hidden = false;
+  if (errors.audiobook_discovery) $('#books-more').open = true;
   if (first) {
     first.scrollIntoView({ block: 'center' });
     if (first.focus) first.focus({ preventScroll: true });

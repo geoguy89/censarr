@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from censarr import auth, config, db
+from censarr import auth, chaptarr_setup, config, db, main
 
 pytestmark = pytest.mark.ui
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -758,22 +758,35 @@ def _one_book(demo, tmp_path):
 
 
 @pytest.mark.parametrize("size", ["desk", "phone"])
-def test_audiobook_settings_live_in_settings(request, size, demo, tmp_path):
+def test_audiobook_settings_live_in_settings(request, size, demo, tmp_path, monkeypatch):
     p = request.getfixturevalue(size)
     root = tmp_path.resolve() / "audiobooks"
     (root / "Story").mkdir(parents=True)
     (root / "Story" / "Story.m4b").write_bytes(b"sample")
     before = config.load()
+    monkeypatch.setattr(main, "_visible_roots", lambda: [str(tmp_path.resolve())])
+    monkeypatch.setattr(chaptarr_setup, "candidates", lambda s, typed="": [])
     page = p.go("audiobooks")
     page.locator("#book-status", has_text="Audiobooks are off").wait_for()
     page.get_by_role("link", name="Audiobook settings").click()
     page.locator("#s-audiobooks h2").wait_for()
     page.wait_for_timeout(600)
     assert page.locator("#s-audiobooks-h").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }")
+    assert page.locator("#books-body").is_hidden()
     page.locator("#s-audiobooks .switch", has_text="Turn on audiobooks").click()
+    page.locator("#books-connect-result.bad", has_text="Could not find Chaptarr").wait_for()
+    assert page.get_by_label("Address").first.is_visible()
+    page.locator("#books-more summary").click()
     page.get_by_label("Where the list of books comes from").select_option("folders")
     assert page.locator("#books-connection").is_hidden()
-    page.get_by_label("Audiobook folders").fill(str(root))
+    page.get_by_role("button", name="Choose folder").click()
+    assert page.locator("#folders-use").is_disabled()
+    page.locator("#folders").get_by_role("button", name=str(tmp_path.resolve())).click()
+    page.locator("#folders").get_by_role("button", name="audiobooks", exact=True).click()
+    page.locator("#folders-path", has_text=str(root)).wait_for()
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    page.get_by_role("button", name="Use this folder").click()
+    page.locator("#books-folders", has_text=str(root)).wait_for()
     page.get_by_text("Where do the originals go?").click()
     assert page.get_by_text("/config/audiobook-backups").is_visible()
     page.locator("#books-test").click()
@@ -788,6 +801,46 @@ def test_audiobook_settings_live_in_settings(request, size, demo, tmp_path):
         before.plex_token, before.sonarr.api_key, before.categories)
     p.go("audiobooks").locator("#book-status", has_text="1 book").wait_for()
     assert p.errors == []
+
+
+def test_turning_audiobooks_on_connects_chaptarr_by_itself(desk, demo, monkeypatch):
+    settings = demo.audiobook_settings()
+    url, root = settings["chaptarr"].url, settings["audiobook_roots"][0]
+    monkeypatch.setattr(chaptarr_setup, "candidates", lambda s, typed="": [typed or url])
+    page = desk.go("settings/audiobooks")
+    page.locator("#s-audiobooks .switch", has_text="Turn on audiobooks").click()
+    page.locator("#books-connect-result.good", has_text="Connected to Chaptarr").wait_for()
+    page.locator("#books-folders", has_text=root).wait_for()
+    assert "demo-key" not in page.content()
+    page.locator("#settings-save").click()
+    page.locator(".toast", has_text="Settings saved").wait_for()
+    saved = config.load()
+    assert saved.chaptarr == config.ArrConfig(url=url, api_key="demo-key", enabled=True)
+    assert saved.audiobook_roots == [root] and saved.audiobook_backup_days == 30
+    assert desk.errors == []
+
+
+def test_a_login_on_chaptarr_asks_for_the_key(desk, demo, monkeypatch):
+    settings = demo.audiobook_settings()
+    url = settings["chaptarr"].url
+    demo.chaptarr.route("GET", "/initialize.json", lambda r: (401, {}))
+    demo.chaptarr.route("GET", "/login", b"<title>Login - Chaptarr</title>")
+    monkeypatch.setattr(chaptarr_setup, "candidates", lambda s, typed="": [typed or url])
+    page = desk.go("settings/audiobooks")
+    page.locator("#s-audiobooks .switch", has_text="Turn on audiobooks").click()
+    page.locator("#books-connect-result.bad", has_text="Paste its API key").wait_for()
+    page.locator("#f-chaptarr-key").fill("demo-key")
+    page.locator("#books-connect").click()
+    page.locator("#books-connect-result.good", has_text="Save to keep it").wait_for()
+    assert page.locator("#f-chaptarr-url").input_value() == url
+
+
+def test_an_unlisted_number_of_days_still_shows(desk, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    demo.configure(audiobook_backup_days=45)
+    page = desk.go("settings/audiobooks")
+    assert page.get_by_label("Keep original files").input_value() == "45"
+    assert page.locator("#save-bar").is_hidden()
 
 
 def test_saving_other_settings_keeps_the_audiobook_ones(desk, demo, tmp_path):
@@ -821,8 +874,8 @@ def test_a_stale_settings_page_does_not_turn_automatic_back_on(desk, demo, tmp_p
 def test_risky_audiobook_settings_ask_first_and_errors_show_in_place(desk, demo, tmp_path):
     _one_book(demo, tmp_path)
     page = desk.go("settings/audiobooks")
-    days = page.get_by_label("Keep original files for")
-    days.fill("0")
+    days = page.get_by_label("Keep original files")
+    days.select_option("0")
     page.locator("#settings-save").click()
     page.locator("#ask", has_text="cannot be restored").wait_for()
     page.keyboard.press("Escape")
@@ -833,8 +886,8 @@ def test_risky_audiobook_settings_ask_first_and_errors_show_in_place(desk, demo,
     page.keyboard.press("Escape")
     assert config.load().audiobook_auto is False
     page.locator("#s-audiobooks .switch", has_text="automatically").click()
-    days.fill("45")
-    page.get_by_label("Audiobook folders").fill("relative/path")
+    days.select_option("90")
+    page.evaluate("setBookFolders(['relative/path'])")
     page.locator("#settings-save").click()
     page.locator('[data-error-for="audiobook_roots"]', has_text="absolute").wait_for()
     assert config.load().audiobook_backup_days == 30
