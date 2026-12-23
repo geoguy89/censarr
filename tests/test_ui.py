@@ -1079,6 +1079,43 @@ def test_audiobooks_show_covers_then_details(request, size, demo):
     assert p.errors == []
 
 
+@pytest.mark.parametrize("size", ["desk", "phone"])
+@pytest.mark.parametrize("view, book", [("Covers", ".poster"), ("List", ".book-group")])
+def test_audiobooks_load_more_on_scrolling(request, size, view, book, demo, tmp_path):
+    p = request.getfixturevalue(size)
+    root = tmp_path.resolve() / "audiobooks"
+    for n in range(200):
+        (root / f"Book {n:03}").mkdir(parents=True)
+        (root / f"Book {n:03}" / "book.m4b").write_bytes(b"sample")
+    demo.configure(chaptarr=config.ArrConfig(enabled=True), audiobook_discovery="folders",
+                   audiobook_roots=[str(root)])
+    page = p.go("audiobooks")
+    page.locator("#book-count", has_text="200 books").wait_for()
+    page.get_by_role("button", name=view, exact=True).click()
+    books = page.locator(f"#book-list {book}")
+    books.first.wait_for()
+    page.wait_for_timeout(300)
+    assert books.count() < 200, "not all drawn before they are needed"
+    page.evaluate("document.querySelector('#book-list').firstElementChild.firstElementChild.dataset.kept = '1'")
+    for _ in range(40):
+        if books.count() == 200:
+            break
+        page.evaluate("scrollTo(0, document.scrollingElement.scrollHeight)")
+        page.wait_for_timeout(100)
+    assert books.count() == 200
+    assert page.locator("#book-list [data-kept]").count() == 1, "books already there are not drawn again"
+    names = page.locator("#book-list .open, #book-list summary strong").all_text_contents()
+    assert names == [f"Book {n:03}" for n in range(200)]
+    assert page.get_by_role("button", name="Show more").count() == 0
+    page.locator("#book-search").fill("Book 19")
+    page.locator("#book-count", has_text="10 books").wait_for()
+    assert books.count() == 10
+    page.locator("#book-search").fill("")
+    page.wait_for_timeout(300)
+    assert books.count() < 200, "a new search starts from the top"
+    assert p.errors == []
+
+
 def test_audiobooks_update_in_the_background(desk, demo, monkeypatch):
     demo.configure(**demo.audiobook_settings())
     page = desk.go("audiobooks")

@@ -3213,14 +3213,33 @@ function renderBooks() {
   // Redrawing would lose the button in use, and the queue redraws this often.
   const focused = list.contains?.(document.activeElement) ? document.activeElement.dataset.bookOpen : null;
   list.innerHTML = (bookView === 'list' ? `<div class="rows">${shown.map(bookRow).join('')}</div>`
-    : `<div class="posters">${shown.map(bookCard).join('')}</div>`)
-    + (groups.length > bookLimit ? '<div class="book-more"><button type="button" class="btn secondary" id="book-more">Show more</button></div>' : '');
+    : `<div class="posters">${shown.map(bookCard).join('')}</div>`);
   if (!groups.length) list.innerHTML = bookItems.length ? empty({ icon:'search', title:'Nothing matches' }) : '';
   if (focused) $$('#book-list [data-book-open]').find(b => b.dataset.bookOpen === focused)?.focus({ preventScroll:true });
   $('#book-count').textContent = bookReady && bookItems.length
     ? `${plural(groups.length,'book')} · ${plural(matches.length,'file')}${matches.length !== bookItems.length ? ` (of ${bookGroups(bookItems).length} books, ${bookItems.length} files)` : ''}` : '';
   renderBookSheet();
   bookControls();
+  watchBookEnd();
+}
+/* The next books are added as the end of the list comes near. They go after
+   the ones there, so nothing already on screen is drawn again. */
+function moreBooks() {
+  const groups = bookGroups(filteredBooks());
+  if (bookLimit >= groups.length) return;
+  const next = groups.slice(bookLimit, bookLimit + BOOK_PAGE);
+  bookLimit += BOOK_PAGE;
+  $('#book-list').firstElementChild.insertAdjacentHTML('beforeend', next.map(bookView === 'list' ? bookRow : bookCard).join(''));
+  bookControls();
+  watchBookEnd();
+}
+const bookEnd = typeof IntersectionObserver === 'undefined' ? null
+  : new IntersectionObserver((entries) => { if (entries.at(-1).isIntersecting) moreBooks(); }, { rootMargin:'1000px' });
+if (!bookEnd) bookLimit = Infinity;
+/* Watched afresh each time: an end that stays in view is not reported twice. */
+function watchBookEnd() {
+  bookEnd?.disconnect();
+  bookEnd?.observe($('#book-list-end'));
 }
 /* A book opened from its cover, in the same side panel as a show. */
 function renderBookSheet() {
@@ -3294,7 +3313,7 @@ async function requeueBook(job) {
 }
 $('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
 for (const id of ['book-search','book-filter','book-sort']) {
-  $('#'+id).addEventListener('input',()=>{bookLimit=BOOK_PAGE;renderBooks();});
+  $('#'+id).addEventListener('input',()=>{bookLimit=bookEnd?BOOK_PAGE:Infinity;renderBooks();});
 }
 function setBookView(view) {
   bookView = view;
@@ -3322,7 +3341,6 @@ $('#book-list').addEventListener('toggle', event=>{
   }
 },true);
 function bookClick(event) {
-  if(event.target.closest('#book-more')) {bookLimit+=BOOK_PAGE;renderBooks();return;}
   const cover=event.target.closest('[data-book-open]');
   if(cover) {openBook(cover.dataset.bookOpen);return;}
   const btn=event.target.closest('[data-book-action]');

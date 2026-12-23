@@ -735,7 +735,6 @@ details.menu .menu-list .note { font-size: .78rem; color: var(--muted); padding:
 .view-switch [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .book-progress { margin: 0 0 16px; }
 .book-progress .progress { margin-top: 6px; }
-.book-more { margin-top: 16px; text-align: center; }
 /* Audiobook covers are square or tall; both show whole. */
 .poster.book .art img, .book-about .art img { object-fit: contain; background: var(--poster-fallback); }
 .book-group { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
