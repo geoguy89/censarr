@@ -774,6 +774,8 @@ def test_audiobook_settings_live_in_settings(request, size, demo, tmp_path):
     page.get_by_label("Where the list of books comes from").select_option("folders")
     assert page.locator("#books-connection").is_hidden()
     page.get_by_label("Audiobook folders").fill(str(root))
+    page.get_by_text("Where do the originals go?").click()
+    assert page.get_by_text("/config/audiobook-backups").is_visible()
     page.locator("#books-test").click()
     page.locator("#books-result.good", has_text="Ready to scan and censor").wait_for()
     assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0

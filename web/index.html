@@ -762,6 +762,26 @@
                     censored file is checked, so it can never be restored.</p>
                   <p class="error-text" data-error-for="audiobook_backup_days"></p></div>
               </div>
+              <details class="explain" id="books-originals">
+                <summary>Where do the originals go?</summary>
+                <p>The censored file takes the original's place in your library,
+                  under the same name. The original moves to
+                  <code>/config/audiobook-backups</code>, in Cens-arr's own
+                  settings folder, where Plex, Audiobookshelf and Chaptarr do not
+                  look.</p>
+                <p>Folders and files there are named with long codes, not titles.
+                  To get a book back, open <a href="#/audiobooks">Audiobooks</a>
+                  and choose <strong>Restore original</strong>.</p>
+                <p>The days count from when that book was censored. After that its
+                  original is deleted for good, so it can no longer be restored, or
+                  censored again with different words. Changing the number also
+                  applies to originals already kept.</p>
+                <p><strong>Why not keep both in the same folder?</strong>
+                  Audiobookshelf treats every audio file in a folder as one book, so
+                  it would play the censored copy and then the original. Plex groups
+                  by the title inside the file, which both copies share, so it can
+                  show them as one album with everything listed twice.</p>
+              </details>
               <div class="test-row"><button type="button" class="btn secondary sm" id="books-test">Check connection and folders</button>
                 <span class="test-result" id="books-result" role="status"></span></div>
               <div class="field"><label class="switch">

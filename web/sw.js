@@ -14,7 +14,7 @@
  * because it looks correct.
  */
 
-const VERSION = 'censarr-v19';
+const VERSION = 'censarr-v20';
 const SHELL = [
   '/',
   '/static/style.css?v=9',
