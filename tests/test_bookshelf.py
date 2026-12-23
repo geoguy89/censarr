@@ -63,6 +63,35 @@ def test_titles_and_details_come_from_chaptarr(shelf, client):
     assert len([e for e, _ in shelf.asked if e == "book"]) == 1
 
 
+@pytest.mark.parametrize("every, one", [
+    ("The Wheel of Time #7, 7 pt. 1/2; Ο Τροχός του Χρόνου (The Wheel of Time) #7; Kolo času #7.1; "
+     "Sagan om Drakens återkomst #13; La Roue du Temps #13; Ajan pyörä #16", "The Wheel of Time #7"),
+    ("מחזור כישור הזמן #9; The Wheel of Time #9, 9 pt. 2/2; La Roue du Temps #18", "The Wheel of Time #9"),
+    ("La Roue du Temps #0; The Wheel of Time #0", "The Wheel of Time #0"),
+    ("Harry Potter Korean Split-Volume Paperback #3, Part 1 of 2, 3, Part 2 of 2; Harry Potter #3", "Harry Potter #3"),
+    ("The Enderverse #1; The First Formic War #1; Enderverse: Publication Order #13", "The First Formic War #1"),
+    ("The Renegade Star Universe; Orion Colony #4", "Orion Colony #4"),
+    ("Discworld #1", "Discworld #1"),
+    ("Kolo času #7.1", "Kolo času #7.1"),        # the only one there is
+    ("Warhammer 40,000", "Warhammer 40,000"),
+    ("The Stormlight Archive #2.5", "The Stormlight Archive #2.5"),
+    ("", ""), (None, ""), (" ; #4", ""),
+])
+def test_a_book_shows_one_series(every, one):
+    assert bookdetails.series_name(every) == one
+    assert bookdetails.series_name(one) == one
+
+
+def test_series_saved_by_an_earlier_version_are_tidied(shelf, client):
+    client.get("/api/audiobooks")
+    path = config.CONFIG_DIR / "audiobook-details.json"
+    saved = json.loads(path.read_text())
+    saved["books"]["1"]["series"] = "Kolo času #7.1; The Wheel of Time #7, 7 pt. 1/2"
+    bookshelf.forget()
+    path.write_text(json.dumps(saved))
+    assert client.get("/api/audiobooks").json()["books"]["1"]["series"] == "The Wheel of Time #7"
+
+
 def test_the_saved_list_shows_while_the_next_one_is_made(shelf, client, monkeypatch):
     first = client.get("/api/audiobooks").json()
     # As after a restart: nothing in memory, and Chaptarr slow to answer.

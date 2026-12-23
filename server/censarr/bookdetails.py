@@ -53,7 +53,9 @@ def _load() -> dict:
         saved = read_json(_file())
         books = saved.get("books")
         _KNOWN = {"file": path, "at": float(saved.get("at") or 0), "key": str(saved.get("key") or ""),
-                  "books": books if isinstance(books, dict) else {}}
+                  # Tidied here too: details saved by an earlier version hold every edition's series.
+                  "books": {k: {**b, "series": series_name(b.get("series"))} for k, b in books.items()
+                            if isinstance(b, dict)} if isinstance(books, dict) else {}}
     return _KNOWN
 
 
@@ -86,12 +88,37 @@ def _names(value) -> list[str]:
     return list(dict.fromkeys(n for n in names if n))
 
 
+# Translations and box sets of a series, and wider worlds it belongs to.
+_FOREIGN = re.compile(r"(?i)^(la|le|les|el|los|las|il|das|der|die|het|os)\b")
+_EDITION = re.compile(r"(?i)\b(split|editions?|volumes|paperback|comics|publication order|chronological)\b")
+_WIDER = re.compile(r"(?i)\b(world|\w*verse)\b")
+
+
+def series_name(value) -> str:
+    """One series and number, as "The Wheel of Time #7".
+
+    Chaptarr joins the series of every edition of a book, lowest number first:
+    "Kolo času #7.1, 7.2; The Wheel of Time #7, 7 pt. 1/2; La Roue du Temps #13".
+    The lowest number is the closest series, so the first plain one is taken.
+    """
+    found = []
+    for part in _text(value).split(";"):
+        name, _, places = part.strip().partition(" #")
+        if not name or name.startswith("#"):
+            continue
+        place = places.split(",")[0].strip()
+        doubts = (any(c.isalpha() and not c.isascii() for c in name) or bool(_FOREIGN.search(name)),
+                  bool(_EDITION.search(name)), not place, bool(_WIDER.search(name)))
+        found.append((doubts, f"{name} #{place}" if place else name))
+    return min(found, key=lambda f: f[0])[1] if found else ""
+
+
 def clean(raw: dict, authors: dict) -> dict:
     """The parts of a Chaptarr book the page shows, checked."""
     released = _text(raw.get("releaseDate"))[:10]
     images = raw.get("images")
     return {"title": _text(raw.get("title")), "author": authors.get(raw.get("authorId"), ""),
-            "series": _text(raw.get("seriesTitle")), "narrators": _names(raw.get("narratorNames")),
+            "series": series_name(raw.get("seriesTitle")), "narrators": _names(raw.get("narratorNames")),
             "released": released if re.fullmatch(r"\d{4}-\d\d-\d\d", released) else "",
             "genres": _names(raw.get("genres"))[:5], "overview": _prose(raw.get("overview")),
             "cover": bool(isinstance(images, list) and images)}
