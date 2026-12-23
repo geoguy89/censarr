@@ -550,8 +550,20 @@ class Worker:
             self.films_note = ""
         return queued
 
+    @staticmethod
+    def _recover_books() -> None:
+        """Finish or undo an audiobook replacement the last stop cut short."""
+        from . import bookrecovery
+        try:
+            settings = config.load()
+            if settings.chaptarr.enabled:
+                bookrecovery.recover_all(settings)
+        except Exception as exc:  # noqa: BLE001 - the queue must start regardless
+            print(f"[censarr] audiobook recovery failed: {exc}", flush=True)
+
     def _loop(self) -> None:
         last_job_at = time.time()
+        self._recover_books()
         while not self._stop.is_set():
             if time.time() - self._book_pruned_at > 3600:
                 from . import audiobooks

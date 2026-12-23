@@ -13,7 +13,7 @@ import json
 import threading
 import time
 
-from . import arr, audiobooks, bookdetails, config
+from . import arr, audiobooks, bookdetails, bookrecovery, config
 
 # A small library is listed within this, and is then simply up to date.
 WAIT_WITH_LIST = 0.25
@@ -76,6 +76,9 @@ def _build(settings, key: str, fresh: bool) -> None:
 
     items = audiobooks.catalog(settings, refresh=fresh, progress=say)
     _publish(key, items)
+    if bookrecovery.check(items, settings, say):
+        items = audiobooks.up_to_date(items, settings)
+        _publish(key, items)
     if settings.audiobook_discovery != "chaptarr":
         return
     client = audiobooks.Chaptarr(settings.chaptarr.url, settings.chaptarr.api_key)

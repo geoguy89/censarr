@@ -59,3 +59,29 @@ test('loading and failed discovery disable queue actions', async () => {
   assert.equal(f.elements.get('#book-scan-all').disabled,true);
   assert.equal(f.calls.length,0);
 });
+
+const policy = source.slice(source.indexOf('async function confirmAudiobookPolicy'), source.indexOf('function renderAudioPriority'));
+async function asks(saved, days, answer = 'yes') {
+  const said = [];
+  const context = vm.createContext({ plural: (n, one) => n + ' ' + one + (n === 1 ? '' : 's'),
+    ask: async (title, body) => { said.push(body); return answer; } });
+  vm.runInContext(policy, context);
+  const next = { chaptarr: { enabled: true }, audiobook_auto: false, audiobook_backup_days: String(days) };
+  const ok = await context.confirmAudiobookPolicy(next, saved === undefined ? undefined
+    : { chaptarr: { enabled: true }, audiobook_auto: false, audiobook_backup_days: saved });
+  return { ok, said: said.join() };
+}
+test('keeping originals for less time always asks, and says what goes', async () => {
+  for (const [saved, days, text] of [[-1, 365, '365 days'], [-1, 7, '7 days'], [365, 30, '30 days'], [30, 7, '7 days'],
+    [30, 0, 'All original files'], [-1, 0, 'All original files']]) {
+    const { ok, said } = await asks(saved, days);
+    assert.ok(ok);
+    assert.ok(said.includes(text), `${saved} to ${days}: ${said}`);
+  }
+  assert.equal((await asks(-1, 7, 'cancel')).ok, false);
+});
+test('keeping originals as long or longer does not ask', async () => {
+  for (const [saved, days] of [[30, 30], [7, 30], [365, -1], [-1, -1], [0, 0], [0, 30]]) {
+    assert.deepEqual(await asks(saved, days), { ok: true, said: '' });
+  }
+});

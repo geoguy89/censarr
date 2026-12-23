@@ -35,6 +35,11 @@ ROWS_TTL = 300
 CONFIRM_BATCH = 100
 AUTHORS_AT_ONCE = 4     # requests to Chaptarr
 FOLDERS_AT_ONCE = 8     # slow Unraid shares answer these side by side
+AUTO_READ_SECONDS = 60  # spent recognising changed files before films get their turn
+SPEECH_BEFORE = 30      # seconds of known speech heard again beside a silent piece
+# Held while a record is written, and by a job from its journal to its commit,
+# so that nothing settles a replacement that is still under way.
+JOURNAL = threading.RLock()
 
 
 class Chaptarr(arr.Client):
@@ -265,6 +270,11 @@ def read_manifest(path):
 
 
 def write_manifest(path, record):
+    with JOURNAL:
+        _write_manifest(path, record)
+
+
+def _write_manifest(path, record):
     folder = store_for(path)
     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -296,7 +306,7 @@ def status_for(path, record=None, current=None):
     if not record:
         return "unscanned", False
     if record.get("pending"):
-        return "recovery required", False
+        return "recovery required", backup_path(path, record["original"]).is_file()
     if record.get("signature") != (current or signature(path)):
         return "changed", False
     original = record.get("original")
@@ -349,10 +359,12 @@ def writable_destination(path):
 
 
 def eligible_actions(status, available, restore, job, writable=True):
-    if not available or status in ("recovery required", "review required"):
+    if not available or status == "review required":
         return []
     if job and job["status"] in ("queued", "running"):
         return []
+    if status == "recovery required":
+        return ["restore"] if restore and writable else []
     if status == "censored":
         return (["scan", "recensor", "restore"] if writable else ["scan"]) if restore else []
     return ["scan", "clean"] if writable else ["scan"]
@@ -611,8 +623,10 @@ def auto_queue(settings, previous):
     """Require a stable inventory across two successful polls before enqueueing.
     A manual restore is never automatically undone.
     """
+    from . import bookrecovery
     seen = {}
     queued = 0
+    enough = time.monotonic() + AUTO_READ_SECONDS
     for item in catalog(settings, refresh=True):
         if "clean" not in item["actions"]:
             continue
@@ -631,10 +645,35 @@ def auto_queue(settings, previous):
         if last_job and last_job["status"] in ("failed", "cancelled") and (
                 not last_job["audiobook_signature"] or json.loads(last_job["audiobook_signature"]) == sig):
             continue
+        if item["status"] == "changed":
+            if time.monotonic() > enough:
+                continue    # its turn comes at the next poll
+            try:
+                if bookrecovery.recognise(path, settings, read_manifest(path)).get("signature") == sig:
+                    continue    # only its date, permissions or place on disk changed
+            except (media.MediaError, ValueError, OSError) as exc:
+                print(f"[censarr] audiobook could not be read: {path.name}: {exc}", flush=True)
+                del seen[key]
+                continue
         if db.enqueue("audiobook", item["title"], str(path), item["name"],
                       item["source"], item["id"], action="clean", audiobook_signature=json.dumps(sig)):
             queued += 1
     return queued, seen
+
+
+def played_seconds(path):
+    """How long the recording really is, from reading all of it.
+
+    An MP3 without a length in its header, or made by joining several, says
+    it is far shorter than it is, and the rest would never be listened to.
+    """
+    result = media._run([media.FFMPEG, "-nostdin", "-v", "error", "-nostats", "-i", str(path),
+                         "-map", "0:a:0", "-c", "copy", "-progress", "pipe:1", "-f", "null", "-"])
+    times = [line.partition("=")[2].strip() for line in result.stdout.splitlines()
+             if line.startswith("out_time_us=")]
+    if result.returncode or not times or not times[-1].isdigit():
+        raise media.MediaError("Could not measure the length of the audiobook")
+    return int(times[-1]) / 1_000_000
 
 
 def probe_details(path):
@@ -648,6 +687,8 @@ def probe_details(path):
              and not (s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic"))
              and not (s.get("codec_type") == "data" and s.get("codec_tag_string") == "text" and data.get("chapters"))]
     duration = float(data.get("format", {}).get("duration") or 0)
+    if audio and data.get("format", {}).get("format_name") == "mp3":
+        duration = played_seconds(path)
     if len(audio) != 1 or other or not math.isfinite(duration) or not duration > 0:
         raise media.MediaError("Expected one audiobook audio stream, optional cover and chapters")
     return data, audio[0], duration
@@ -808,35 +849,64 @@ def merge_chunk_words(all_words, words_for_chunk, start, duration):
             all_words.append({**word, "_owner":owner})
 
 
+def _hear(source, wav, settings, cache, left, right):
+    """Words between two moments of the book, timed from its beginning."""
+    result = media._run([media.FFMPEG, "-nostdin", "-v", "error", "-y",
+                         "-ss", str(left), "-i", str(source), "-t", str(right-left),
+                         "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                         "-c:a", "pcm_s16le", str(wav)])
+    if result.returncode:
+        raise media.MediaError("Could not extract audiobook chunk")
+    transcript = asr.transcribe(wav, model_name=settings.model, device=settings.device,
+                                compute_type=settings.compute_type, trim_silence=settings.trim_silence,
+                                free_vram=lambda: judge.release_vram(settings.judge_url),
+                                remote_url=settings.asr_url if settings.asr_backend == "remote" else "",
+                                remote_model=settings.asr_remote_model, remote_key=settings.asr_api_key,
+                                cache_dir=cache, download_root=str(cache / "models"), keep_empty=False)
+    heard = []
+    for w in transcript.words:
+        a, b = word_times(w, left, right)
+        if min(right, b) > max(0, a):
+            heard.append({**w, "start": max(0, a), "end": min(right, b)})
+    return heard
+
+
+def _hear_beside_speech(source, wav, settings, cache, left, right, duration, speech_until):
+    """Listen again to a piece that gave no words, together with some speech.
+
+    Music and room tone have no words, but nor does an engine that failed. If
+    the speech is heard this time, the engine works and the piece has none.
+    Returns the words in the piece itself, or raises if nothing was heard.
+    """
+    if speech_until is None:
+        window = left, min(duration, right + CHUNK_SECONDS)
+    else:
+        window = max(0, min(left, speech_until - SPEECH_BEFORE)), right
+    heard = _hear(source, wav, settings, cache, *window) if window[1] - window[0] <= 4 * CHUNK_SECONDS else []
+    # A stray word made out of the music proves nothing.
+    if speech_until is None:
+        proven = any(w["start"] >= right for w in heard)
+    else:
+        proven = any(w["start"] < speech_until and w["end"] > speech_until - SPEECH_BEFORE for w in heard)
+    if not proven:
+        raise ValueError(f"No words returned for audible audiobook chunk at {left:.0f}s; file unchanged")
+    return [w for w in heard if w["end"] > left and w["start"] < right]
+
+
 def listen(source, work, settings, cache, pipeline, duration):
     all_words = []
     report = pipeline._progress(pipeline.job_id, "listening")
+    wav = work / "chunk.wav"
     for start in range(0, max(1, math.ceil(duration)), CHUNK_SECONDS):
         if pipeline.should_cancel():
             from .pipeline import Cancelled
             raise Cancelled()
         left = max(0, start - OVERLAP)
         right = min(duration, start + CHUNK_SECONDS + OVERLAP)
-        wav = work / "chunk.wav"
-        result = media._run([media.FFMPEG, "-nostdin", "-v", "error", "-y",
-                             "-ss", str(left), "-i", str(source), "-t", str(right-left),
-                             "-map", "0:a:0", "-ac", "1", "-ar", "16000",
-                             "-c:a", "pcm_s16le", str(wav)])
-        if result.returncode:
-            raise media.MediaError("Could not extract audiobook chunk")
-        transcript = asr.transcribe(wav, model_name=settings.model, device=settings.device,
-                                    compute_type=settings.compute_type, trim_silence=settings.trim_silence,
-                                    free_vram=lambda: judge.release_vram(settings.judge_url),
-                                    remote_url=settings.asr_url if settings.asr_backend == "remote" else "",
-                                    remote_model=settings.asr_remote_model, remote_key=settings.asr_api_key,
-                                    cache_dir=cache, download_root=str(cache / "models"))
-        if not transcript.words and chunk_has_audio(wav):
-            raise ValueError(f"No words returned for audible audiobook chunk at {start}s; file unchanged")
-        chunk = []
-        for w in transcript.words:
-            a, b = word_times(w, left, right)
-            if min(duration,b) > max(0,a):
-                chunk.append({**w,"start":max(0,a),"end":min(duration,b)})
+        chunk = _hear(source, wav, settings, cache, left, right)
+        if not chunk and chunk_has_audio(wav):
+            chunk = _hear_beside_speech(source, wav, settings, cache, left, right, duration,
+                                        max((w["end"] for w in all_words), default=None))
         merge_chunk_words(all_words, chunk, start, duration)
         heard = min(duration, start+CHUNK_SECONDS)
         report(heard/duration)
@@ -852,7 +922,25 @@ def keep_original(path, revision, source):
     if backup.exists():
         if digest(backup) != revision:
             raise media.MediaError("Original backup checksum mismatch")
+        os.utime(backup, None)  # the book needs it again, so its time starts over
         return backup
+    return _copy_aside(source, backup, revision)
+
+
+def keep_unknown(path, revision):
+    """Save a file nobody recognises before the original takes its place.
+
+    Under a name the cleanup skips: it may be the only copy there is.
+    """
+    target = backup_path(path, revision).with_name(f"unknown-{revision}{path.suffix.lower()}")
+    if target.is_symlink():
+        raise ValueError("Symlink audiobook backup")
+    if target.exists() and digest(target) == revision:
+        return target
+    return _copy_aside(path, target, revision)
+
+
+def _copy_aside(source, backup, revision):
     if media.free_space(backup.parent) < source.stat().st_size + 16 * 1024 * 1024:
         raise media.MediaError("Not enough space to preserve the original audiobook")
     with tempfile.NamedTemporaryFile(dir=backup.parent, delete=False) as f:
@@ -938,7 +1026,35 @@ def _allowed_for(job, path, settings):
     return [w for name in names for w in settings.allow_words_by_title.get(name, [])]
 
 
+def _swap(output, path, settings, pipeline, new_record, record, initial, current):
+    """Journal, replace, commit. A failure leaves the record matching the file."""
+    from . import bookrecovery
+    from .pipeline import Cancelled
+    with JOURNAL:
+        write_manifest(path, new_record)
+        # Check once more after persisting the journal, before replacing.
+        if pipeline.should_cancel():
+            write_manifest(path, record)
+            raise Cancelled()
+        try:
+            replace_verified(output, path, settings, initial, current)
+            final_signature = signature(path)
+            check_unchanged(path, settings, final_signature, new_record["output"])
+            write_manifest(path, {**{k: v for k, v in new_record.items() if k != "previous"},
+                                  "pending": False, "status": new_record["target_status"],
+                                  "signature": final_signature})
+        except Exception:
+            outcome = ""
+            try:
+                outcome = bookrecovery.settle(path, settings)[1]
+            except Exception as exc:  # noqa: BLE001 - the first error is the one to report
+                print(f"[censarr] audiobook left for recovery: {path.name}: {exc}", flush=True)
+            if outcome != "committed":
+                raise
+
+
 def run(job, settings, cache, pipeline):
+    from . import bookrecovery
     from .pipeline import Cancelled
     path = safe_path(job["path"], settings)
     if not settings.chaptarr.enabled or not path.is_file():
@@ -961,21 +1077,14 @@ def run(job, settings, cache, pipeline):
     initial = signature(path)
     current = digest(path)
     check_unchanged(path, settings, initial)
-    record = read_manifest(path)
-    if record.get("pending") and current == record.get("output"):
-        check_unchanged(path, settings, initial, current)
-        record.update(pending=False, status=record.get("target_status", "censored"),
-                      signature=initial)
-        record.pop("previous", None)
-        write_manifest(path, record)
-    elif record.get("pending"):
-        # Only roll back a pending journal when we can prove the playable
-        # file is still the pre-swap revision. Never discard ambiguous evidence.
-        if current != record.get("input"):
-            raise ValueError("Unresolved audiobook replacement; preserve backup and review")
-        record = record.get("previous") or {}
-        write_manifest(path, record)
     action = job["action"]
+    record, outcome = bookrecovery.settle(path, settings, current, initial)
+    # Neither the file from before the swap nor the one after. Only the person
+    # can say it may go, by asking for the original; it is kept all the same.
+    unknown = outcome == "unknown"
+    if unknown and action != "restore":
+        raise ValueError("Unresolved audiobook replacement; preserve backup and review")
+    record = bookrecovery.recognise(path, settings, record, current, initial)
     if record.get("job_id") == job["id"] and record.get("output") == current:
         return {"status": "done", "muted": record.get("muted", 0),
                 "message": "Recovered previously committed audiobook replacement"}
@@ -999,13 +1108,15 @@ def run(job, settings, cache, pipeline):
     known = current == record.get("output") and record.get("status") == "censored"
     source = path
     original = current
-    if known:
+    if known or unknown:
         original = record["original"]
         if action == "clean":
             return {"status": "skipped", "message": "already censored; use Re-censor to change rules"}
         source = backup_path(path, original)
         if not source.is_file() or digest(source) != original:
             raise ValueError("Original backup unavailable or invalid; cannot re-censor or restore")
+    elif action == "restore" and outcome == "rolled back":
+        return {"status": "done", "message": "The original was never replaced"}
     elif action == "restore":
         raise ValueError("Current file is not the recorded censored revision")
     db.update(job["id"], audiobook_revision=original)
@@ -1030,6 +1141,8 @@ def run(job, settings, cache, pipeline):
         work = Path(tmp)
         output = work / "candidate.part"  # not discoverable as an audiobook by scanners
         if action == "restore":
+            if unknown:
+                aside = keep_unknown(path, current)
             shutil.copy2(source, output)
             count = 0
             target = "restored"
@@ -1080,17 +1193,9 @@ def run(job, settings, cache, pipeline):
         new_record = {"job_id": job["id"], "input": current, "original": original, "output": output_hash, "output_audio": audio_digest(output), "pending": True,
                       "target_status": target, "previous": {k:v for k,v in record.items() if k != "previous"},
                       "muted": count}
-        write_manifest(path, new_record)
-        # Check once more after persisting the journal, before replacing.
-        if pipeline.should_cancel():
-            write_manifest(path, record)
-            raise Cancelled()
-        replace_verified(output, path, settings, initial, current)
-        final_signature = signature(path)
-        check_unchanged(path, settings, final_signature, output_hash)
-        new_record.update(pending=False, status=target, signature=final_signature)
-        new_record.pop("previous", None)
-        write_manifest(path, new_record)
+        _swap(output, path, settings, pipeline, new_record, record, initial, current)
     prune(settings)
-    return {"status": "done", "muted": count,
-            "message": f"Audiobook {target} in place · {count} words muted"}
+    message = f"Audiobook {target} in place · {count} words muted"
+    if unknown:
+        message = f"Original restored. The file it replaced was kept as {aside}"
+    return {"status": "done", "muted": count, "message": message}

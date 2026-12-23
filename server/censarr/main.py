@@ -603,6 +603,9 @@ def put_settings(payload: dict):
     if errors:
         return _refuse(errors)
     settings = config.load()
+    problem = _key_for_new_address(payload.get("chaptarr"), settings.chaptarr)
+    if problem:
+        return _refuse({"chaptarr.api_key": problem})
     old_title = settings.track_title
     for section in ("sonarr", "radarr", "chaptarr"):
         if section in payload and isinstance(payload[section], dict):
@@ -663,6 +666,28 @@ def _typed_secret(typed, saved: str) -> str:
     return saved if not text or _masked(text) else text
 
 
+NEEDS_ITS_KEY = "Enter the API key for this address. The saved key is only sent to the saved address"
+
+
+def _chaptarr_key(typed, address: str, saved) -> tuple[str, str]:
+    """(key to use, problem). The saved key goes to the saved address only."""
+    key = _typed_secret(typed, "")
+    if key or not saved.api_key:
+        return key, ""
+    if address != validate.url(saved.url, "Chaptarr address")[0]:
+        return "", NEEDS_ITS_KEY
+    return saved.api_key, ""
+
+
+def _key_for_new_address(block, saved) -> str:
+    """The problem with saving another Chaptarr address and keeping the key."""
+    if not isinstance(block, dict) or not block.get("url"):
+        return ""
+    if "api_key" in block and not _masked(block["api_key"]):
+        return ""
+    return _chaptarr_key("", validate.url(block["url"], "Chaptarr address")[0], saved)[1]
+
+
 @app.post("/api/settings/test/{service}")
 def test_service(service: str, payload: dict | None = None):
     """Try a connection with what is in the form, saved or not.
@@ -688,7 +713,12 @@ def test_service(service: str, payload: dict | None = None):
                                     f"{service.title()} address")
     if problem:
         return {"ok": False, "error": problem}
-    key = _typed_secret(payload.get("api_key"), saved_key)
+    if service == "chaptarr":
+        key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
+        if problem:
+            return {"ok": False, "error": problem}
+    else:
+        key = _typed_secret(payload.get("api_key"), saved_key)
     try:
         if service == "chaptarr":
             return audiobooks.Chaptarr(address, key).test()
@@ -1702,9 +1732,11 @@ def _chaptarr_answers(payload: dict, settings) -> dict:
     address, problem = validate.url(payload.get("url"), "Chaptarr address")
     if problem:
         return {"ok": False, "api_error": problem}
+    key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
+    if problem:
+        return {"ok": False, "api_error": problem}
     try:
-        about = audiobooks.Chaptarr(address, _typed_secret(
-            payload.get("api_key"), settings.chaptarr.api_key)).test()
+        about = audiobooks.Chaptarr(address, key).test()
     except arr.ArrError as exc:
         return {"ok": False, "api_error": str(exc)}
     return {"ok": True, "chaptarr": about}
@@ -1727,10 +1759,13 @@ def audiobook_check(payload: dict):
               "write_ready": all(r["readable"] and r["writable"] for r in roots)}
     if payload.get("discovery", settings.audiobook_discovery) == "chaptarr":
         address, problem = validate.url(payload.get("url", settings.chaptarr.url), "Chaptarr address")
+        key = ""
+        if not problem:
+            key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
         if problem:
-            result.update(ok=False, api_error=problem)
+            result.update(ok=False, api_error=problem, write_ready=False)
             return result
-        client = audiobooks.Chaptarr(address, _typed_secret(payload.get("api_key"), settings.chaptarr.api_key))
+        client = audiobooks.Chaptarr(address, key)
         try:
             result["chaptarr"] = client.test()
             result["chaptarr_roots"] = client.root_folders()

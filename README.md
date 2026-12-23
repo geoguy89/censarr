@@ -800,8 +800,16 @@ MP3 candidate and verifies the audio, chapters, artwork and essential tags
 before replacing the original path. A zero-hit scan leaves the file unchanged.
 The original revision is retained in `/config/audiobook-backups` for 30 days by
 default (-1 means indefinitely, 0 means discard after verified replacement).
+The days start over each time the book is censored again.
 Re-censor and Restore original require the retained original. Deleting a
 backup makes exact restoration impossible without reacquiring the source.
+
+A new date, new permissions or a move to another disk does not cost a book its
+**Restore original**: the file is read and recognised by its contents the next
+time the list refreshes. A replacement cut short by a restart is finished or
+undone when Cens-arr starts. If the file is then one it does not know, the book
+says *Recovery required* and offers only **Restore original**, which also keeps
+a copy of the unknown file with the originals.
 
 Automatic processing is off by default; enabling it includes existing files
 and future stable imports within approved roots. The initial feature operates

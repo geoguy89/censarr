@@ -362,7 +362,7 @@ def transcribe(audio: Path, *, model_name: str = "medium.en",
                trim_silence: bool = False, free_vram=None,
                remote_url: str = "", remote_model: str = "", remote_key: str = "",
                cache_dir: Path | None = None, download_root: str | None = None,
-               progress=None) -> Transcript:
+               progress=None, keep_empty: bool = True) -> Transcript:
     """Words with timestamps, from cache when we have heard this audio before.
 
     `trim_silence` is Whisper's voice-activity filter, which drops the passages
@@ -371,6 +371,9 @@ def transcribe(audio: Path, *, model_name: str = "medium.en",
     - five "fucking", a "bitch", three "hell" - for no saving at all (1.9 min
     either way). The cache key changes with it, so a file heard one way is
     never served from the other.
+
+    `keep_empty=False` neither saves nor trusts a transcript with no words, so
+    one empty answer from an engine that failed is not the answer for ever.
     """
     cache_file = None
     if cache_dir:
@@ -384,15 +387,16 @@ def transcribe(audio: Path, *, model_name: str = "medium.en",
         if cache_file.exists():
             try:
                 data = json.loads(cache_file.read_text(encoding="utf8"))
-                return Transcript(cached=True, **data)
-            except (json.JSONDecodeError, TypeError, ValueError):
+                if data["words"] or keep_empty:
+                    return Transcript(cached=True, **data)
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                 cache_file.unlink(missing_ok=True)
 
     # A remote server does the listening instead, and then none of the local
     # model, the GPU or the VRAM juggling below is involved at all.
     if remote_url:
         transcript = transcribe_remote(audio, remote_url, remote_model, remote_key)
-        if cache_file:
+        if cache_file and (transcript.words or keep_empty):
             cache_file.write_text(json.dumps(transcript.to_json()), encoding="utf8")
         return transcript
 
@@ -429,6 +433,6 @@ def transcribe(audio: Path, *, model_name: str = "medium.en",
 
     transcript = Transcript(words=words, language=language,
                             duration=duration, model=model_name)
-    if cache_file:
+    if cache_file and (transcript.words or keep_empty):
         cache_file.write_text(json.dumps(transcript.to_json()), encoding="utf8")
     return transcript

@@ -2392,12 +2392,16 @@ $('#folders-use').addEventListener('click', () => {
 async function confirmAudiobookPolicy(next, saved) {
   const auto = next.chaptarr.enabled && next.audiobook_auto
     && !(saved?.chaptarr.enabled && saved.audiobook_auto);
-  const discard = next.audiobook_backup_days.trim() !== '' && Number(next.audiobook_backup_days) === 0
-    && saved?.audiobook_backup_days !== 0;
-  if (!auto && !discard) return true;
+  const typed = String(next.audiobook_backup_days ?? '').trim();
+  const kept = (days) => (days < 0 ? Infinity : days);
+  const days = kept(Number(typed));
+  const shorter = typed !== '' && days < kept(saved?.audiobook_backup_days ?? 30);
+  if (!auto && !shorter) return true;
   return await ask('Save these audiobook settings?', [
     auto ? 'Every audiobook in your folders will be censored automatically, including the ones you already have.' : '',
-    discard ? 'Original files will be deleted once each censored file is checked, so they cannot be restored.' : '',
+    !shorter ? '' : days === 0
+      ? 'All original files kept so far will be deleted, and later ones as soon as each censored file is checked. Those books cannot be restored.'
+      : `Original files kept for more than ${plural(days, 'day')} will be deleted within the hour. Those books cannot be restored.`,
   ].filter(Boolean).join(' '), [{ label: 'Save', value: 'yes', primary: true }], { danger: true }) === 'yes';
 }
 
@@ -2995,6 +2999,7 @@ function bookControls() {
   for (const button of $$('#book-list [data-book-action], .book-panel [data-book-action]')) button.disabled = locked;
 }
 const bookSteps = { chaptarr:'Asking Chaptarr about your authors', files:'Checking the files on disk',
+  checking:'Reading files that look changed',
   details:'Getting titles and details' };
 function showBookProgress(now) {
   const { step, done = 0, total = 0 } = now?.progress || {};
