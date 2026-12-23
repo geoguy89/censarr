@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=10">
+<link rel="stylesheet" href="/static/style.css?v=11">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -264,6 +264,8 @@
       </header>
       <div id="queue-now"></div>
       <div class="toolbar wrap" id="queue-tools">
+        <label class="search"><svg class="i"><use href="#i-search"/></svg><span class="sr-only">Search the queue</span>
+          <input id="queue-search" type="search" placeholder="Search the queue" autocomplete="off"></label>
         <button type="button" class="btn secondary sm" id="check-new">
           <svg class="i"><use href="#i-refresh"/></svg>Check for new episodes and films</button>
         <button type="button" class="btn ghost sm danger-text" id="clear-queue" hidden>Empty the queue</button>
@@ -941,6 +943,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=20"></script>
+<script src="/static/app.js?v=21"></script>
 </body>
 </html>

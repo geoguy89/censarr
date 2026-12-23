@@ -755,3 +755,6 @@ details.plain[open] summary { margin-bottom: 10px; }
 #books-folders-h + .hint { margin: 0 0 10px; }
 #books-body .service .fields { margin-top: 0; }
 #books-originals { margin-bottom: 20px; }
+.pager { scroll-margin-top: 120px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.pager span { color: var(--muted); font-size: .88rem; padding: 0 6px; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { .pager span { order: -1; flex: 1 1 100%; text-align: center; } }

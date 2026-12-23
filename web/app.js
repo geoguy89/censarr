@@ -170,7 +170,7 @@ const state = {
   settings: null, setup: null, home: null, shows: null, movies: null,
   calendar: null, jobs: null, history: null,
   libSource: 'sonarr', view: null,
-  picked: new Set(), lastPicked: null, queueIds: [],
+  picked: new Set(), lastPicked: null, queueIds: [], queueShown: [], queueSearch: '', queuePages: {},
   sheet: null, labels: {},
 };
 
@@ -1609,6 +1609,32 @@ $('#calendar-filter').addEventListener('change', renderCalendar);
    Queue
    ====================================================================== */
 
+const QUEUE_PAGE = 50;
+
+/* Every word typed has to be somewhere in the job, in any order. */
+function queueMatches(job, words) {
+  const text = [job.title, job.subtitle, job.kind === 'audiobook' ? 'audiobook' : '', job.path, job.message]
+    .join(' ').toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+/* One page of a list, and the buttons to reach the others. */
+function queuePage(name, jobs) {
+  const pages = Math.max(1, Math.ceil(jobs.length / QUEUE_PAGE));
+  const page = Math.min(state.queuePages[name] || 0, pages - 1);
+  state.queuePages[name] = page;
+  const start = page * QUEUE_PAGE;
+  const go = (to, label, off, key) => `<button type="button" class="btn secondary sm" data-action="queue-page"
+    data-list="${name}" data-page="${to}" data-key="${name}-${key}" ${off ? 'disabled' : ''}>${label}</button>`;
+  return {
+    rows: jobs.slice(start, start + QUEUE_PAGE),
+    pager: pages === 1 ? '' : `<nav class="pager" aria-label="Pages of ${name} jobs">
+      ${go(0, 'First', page === 0, 'first')}${go(page - 1, 'Previous', page === 0, 'prev')}
+      <span>${start + 1}–${Math.min(start + QUEUE_PAGE, jobs.length)} of ${jobs.length}</span>
+      ${go(page + 1, 'Next', page === pages - 1, 'next')}${go(pages - 1, 'Last', page === pages - 1, 'last')}</nav>`,
+  };
+}
+
 function renderQueue() {
   const data = state.jobs;
   if (!data) {
@@ -1623,7 +1649,8 @@ function renderQueue() {
   state.picked = new Set([...state.picked].filter((id) => state.queueIds.includes(id)));
 
   morph($('#queue-now'), nowCard({ withCancel: true }));
-  $('#clear-queue').hidden = !queued.length;
+  // It empties the whole queue, so not while a search shows part of it.
+  $('#clear-queue').hidden = !queued.length || !!state.queueSearch.trim();
   const ago = data.last_check ? Math.max(0, Math.round((Date.now() / 1000 - data.last_check) / 60)) : null;
   const watching = [
     data.monitors ? `${plural(data.monitors, 'show')} censoring new episodes` : '',
@@ -1638,7 +1665,17 @@ function renderQueue() {
     : '';
   renderSelection();
 
-  const queuedRow = (j, i) => {
+  const words = state.queueSearch.toLowerCase().split(/\s+/).filter(Boolean);
+  const matching = (jobs) => (words.length ? jobs.filter((j) => queueMatches(j, words)) : jobs);
+  const shown = { waiting: matching(queued), failed: matching(failed), cancelled: matching(cancelled) };
+  state.queueShown = shown.waiting.map((j) => j.id);
+  // The total stays in the heading, so a search never looks like the whole queue.
+  const count = (some, all) => (words.length ? `${some.length} of ${all.length}` : all.length);
+  // A job keeps its real place in line whatever is being searched for.
+  const place = new Map(queued.map((j, i) => [j.id, i]));
+
+  const queuedRow = (j) => {
+    const i = place.get(j.id);
     const picked = state.picked.has(j.id);
     const name = `${j.title} ${j.subtitle || ''}`.trim();
     return `<div class="row${picked ? ' picked' : ''}">
@@ -1677,19 +1714,29 @@ function renderQueue() {
   };
 
   let html = '';
-  if (queued.length) {
-    html += `<div class="group-head"><h2>Up next · ${queued.length}</h2></div><div class="rows">${queued.map(queuedRow).join('')}</div>`;
+  if (shown.waiting.length) {
+    const { rows, pager } = queuePage('waiting', shown.waiting);
+    html += `<div class="group-head"><h2>Up next · ${count(shown.waiting, queued)}</h2>
+      ${words.length ? `<button type="button" class="btn ghost sm" data-action="pick-found" data-key="pick-found">Select all ${shown.waiting.length}</button>` : ''}</div>
+      ${pager}<div class="rows">${rows.map(queuedRow).join('')}</div>${pager.replaceAll('data-key="', 'data-key="end-')}`;
   }
-  if (failed.length) {
-    html += `<div class="group-head"><h2>Failed · ${failed.length}</h2>
-      <button type="button" class="btn secondary sm" data-action="retry-all" data-key="retry-all">Retry all</button>
-      <button type="button" class="btn ghost sm" data-action="purge" data-what="failed" data-key="purge-failed">Clear</button></div>
-      <div class="rows">${failed.map(endedRow).join('')}</div>`;
+  // These act on every failed or cancelled job, so not beside a filtered list.
+  if (shown.failed.length) {
+    const { rows, pager } = queuePage('failed', shown.failed);
+    html += `<div class="group-head"><h2>Failed · ${count(shown.failed, failed)}</h2>
+      ${words.length ? '' : `<button type="button" class="btn secondary sm" data-action="retry-all" data-key="retry-all">Retry all</button>
+      <button type="button" class="btn ghost sm" data-action="purge" data-what="failed" data-key="purge-failed">Clear</button>`}</div>
+      <div class="rows">${rows.map(endedRow).join('')}</div>${pager}`;
   }
-  if (cancelled.length) {
-    html += `<div class="group-head"><h2>Cancelled · ${cancelled.length}</h2>
-      <button type="button" class="btn ghost sm" data-action="purge" data-what="cancelled" data-key="purge-cancelled">Clear</button></div>
-      <div class="rows">${cancelled.map(endedRow).join('')}</div>`;
+  if (shown.cancelled.length) {
+    const { rows, pager } = queuePage('cancelled', shown.cancelled);
+    html += `<div class="group-head"><h2>Cancelled · ${count(shown.cancelled, cancelled)}</h2>
+      ${words.length ? '' : '<button type="button" class="btn ghost sm" data-action="purge" data-what="cancelled" data-key="purge-cancelled">Clear</button>'}</div>
+      <div class="rows">${rows.map(endedRow).join('')}</div>${pager}`;
+  }
+  if (!html && words.length && queued.length + failed.length + cancelled.length) {
+    html = empty({ icon: 'search', title: 'No matches',
+      text: `None of the ${plural(queued.length + failed.length + cancelled.length, 'job')} here match “${esc(state.queueSearch.trim())}”.` });
   }
   if (!html && !runningJob()) {
     html = empty({ icon: 'queue', title: 'Nothing waiting',
@@ -1705,14 +1752,36 @@ function renderSelection() {
   $('#selection-count').textContent = n ? `${n} selected of ${state.queueIds.length}` : '';
 }
 
+$('#queue-search').addEventListener('input', (event) => {
+  state.queueSearch = event.target.value;
+  state.queuePages = {};
+  renderQueue();
+});
+ACTIONS['queue-page'] = (el) => {
+  const { list, page, key } = el.dataset;
+  state.queuePages[list] = Number(page);
+  renderQueue();
+  // The new page starts at its top, wherever the button was.
+  const head = $(`#job-list [data-list="${list}"]`)?.closest('.pager');
+  if (list === 'waiting') head?.scrollIntoView({ block: 'nearest' });
+  // At either end the button pressed is off, and focus would be lost with it.
+  const again = $(`#job-list [data-key="${key}"]`);
+  if (again?.disabled) $$(`#job-list [data-list="${list}"]:not([disabled])`)[0]?.focus({ preventScroll: true });
+};
+ACTIONS['pick-found'] = () => {
+  const allOn = state.queueShown.every((id) => state.picked.has(id));
+  state.queueShown.forEach((id) => (allOn ? state.picked.delete(id) : state.picked.add(id)));
+  renderQueue();
+};
+
 ACTIONS.pick = (el, event) => {
   const id = Number(el.dataset.id);
   if (event.shiftKey && state.lastPicked !== null) {
-    const from = state.queueIds.indexOf(state.lastPicked);
-    const to = state.queueIds.indexOf(id);
+    const from = state.queueShown.indexOf(state.lastPicked);
+    const to = state.queueShown.indexOf(id);
     if (from !== -1 && to !== -1) {
       const [lo, hi] = from < to ? [from, to] : [to, from];
-      state.queueIds.slice(lo, hi + 1).forEach((x) => state.picked.add(x));
+      state.queueShown.slice(lo, hi + 1).forEach((x) => state.picked.add(x));
     }
   } else if (el.checked) state.picked.add(id);
   else state.picked.delete(id);

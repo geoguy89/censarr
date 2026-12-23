@@ -14,11 +14,11 @@
  * because it looks correct.
  */
 
-const VERSION = 'censarr-v23';
+const VERSION = 'censarr-v24';
 const SHELL = [
   '/',
-  '/static/style.css?v=10',
-  '/static/app.js?v=20',
+  '/static/style.css?v=11',
+  '/static/app.js?v=21',
   '/static/logo.svg?v=5',
   '/static/icon.png?v=5',
   '/static/manifest.json',

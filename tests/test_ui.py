@@ -916,18 +916,66 @@ def test_risky_audiobook_settings_ask_first_and_errors_show_in_place(desk, demo,
     assert config.load().audiobook_backup_days == 30
 
 
-def test_a_long_queue_shows_every_job(desk, demo):
-    for i in range(250):
+def _long_queue():
+    for i in range(120):
         db.enqueue("episode", "Long Show", f"/tv/long/{i}.mkv", subtitle=f"Part {i}")
-    waiting = db.count_by_status()["queued"]
-    assert waiting > 250
+    return [dict(j) for j in db.recent(-1, status="queued")]
+
+
+@pytest.mark.parametrize("size", ["desk", "phone"])
+def test_the_queue_has_pages(request, size, demo):
+    p = request.getfixturevalue(size)
+    jobs = _long_queue()
+    page = p.go("queue")
+    # Failed and cancelled jobs have pages of their own.
+    pagers = page.get_by_label("Pages of waiting jobs")
+    rows, span = page.locator("#job-list .pick"), pagers.locator("span").first
+    page.locator("#job-list h2", has_text=f"Up next · {len(jobs)}").wait_for()
+    assert rows.count() == 50 and span.inner_text() == f"1–50 of {len(jobs)}"
+    rows.first.check()
+    pagers.last.get_by_role("button", name="Next").click()
+    pagers.locator("span", has_text="51–100").first.wait_for()
+    assert "#51 in line" in page.locator("#job-list .row").first.inner_text()
+    if size == "phone":     # the selection bar stays on top while scrolling
+        page.wait_for_timeout(200)
+        bar, top = page.locator("#selection-bar").bounding_box(), pagers.first.bounding_box()
+        assert top["y"] >= bar["y"] + bar["height"]
+    pagers.first.get_by_role("button", name="Last").click()
+    pagers.locator("span", has_text=f"101–{len(jobs)}").first.wait_for()
+    assert rows.count() == len(jobs) - 100
+    assert page.evaluate("document.activeElement.closest('.pager') !== null")
+    # A refresh stays on this page, and a choice on another one is kept.
+    page.evaluate("poll()")
+    pagers.locator("span", has_text=f"101–{len(jobs)}").first.wait_for()
+    page.locator("#selection-count", has_text=f"1 selected of {len(jobs)}").wait_for()
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    # When the queue shrinks below this page, the last one left shows.
+    db.cancel_many([j["id"] for j in jobs[60:]])
+    pagers.locator("span", has_text="51–60 of 60").first.wait_for(timeout=10000)
+    assert p.errors == []
+
+
+def test_queue_search_covers_every_page(desk, demo):
+    jobs = _long_queue()
+    where = next(i for i, j in enumerate(jobs) if j["subtitle"] == "Part 119")
     page = desk.go("queue")
-    page.locator("#job-list h2", has_text=f"Up next · {waiting}").wait_for()
-    assert page.locator("#job-list .pick").count() == waiting
-    last = page.locator("#job-list .pick").last
-    last.scroll_into_view_if_needed()
-    page.locator('[data-action="pick-show"]', has_text="Long Show").first.click()
-    page.locator("#selection-count", has_text=f"250 selected of {waiting}").wait_for()
+    page.locator(".pager").first.get_by_role("button", name="Next").click()
+    search = page.get_by_label("Search the queue")
+    search.fill("119 long")
+    page.locator("#job-list h2", has_text=f"Up next · 1 of {len(jobs)}").wait_for()
+    assert page.locator("#clear-queue").is_hidden()
+    assert f"#{where + 1} in line" in page.locator("#job-list .row").first.inner_text()
+    search.fill("long show")
+    page.locator("#job-list h2", has_text=f"Up next · 120 of {len(jobs)}").wait_for()
+    page.get_by_role("button", name="Select all 120").click()
+    page.locator("#selection-count", has_text=f"120 selected of {len(jobs)}").wait_for()
+    search.fill("nothing like <b>this")
+    page.locator("#job-list", has_text="No matches").wait_for()
+    assert page.locator("#job-list b").count() == 0
+    search.fill("")
+    page.locator("#job-list h2", has_text=f"Up next · {len(jobs)}").wait_for()
+    assert page.locator("#job-list .pick").count() == 50
+    assert page.locator("#clear-queue").is_visible()
     assert desk.errors == []
 
 
