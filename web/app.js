@@ -2931,8 +2931,8 @@ function followBookJobs(jobs) {
   const active = jobs.filter(j => j.kind === 'audiobook' && ['queued','running'].includes(j.status));
   const ids = new Set(active.map(j => j.id));
   // A quick job can finish before any poll sees it. A row whose job is gone
-  // says so too, unless the answer was cut short at its limit of 100.
-  const gone = jobs.length < 100 && bookItems.some(b =>
+  // says so too: the list holds every open job.
+  const gone = bookItems.some(b =>
     ['queued','running'].includes(b.job?.status) && !ids.has(b.job.id));
   if (gone || [...bookActiveJobs].some(id => !ids.has(id))) bookStale = true;
   bookActiveJobs = ids;
@@ -3076,6 +3076,12 @@ $('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
 for (const id of ['book-search','book-filter']) {
   $('#'+id).addEventListener('input',()=>{bookLimit=50;renderBooks();});
 }
+// `toggle` arrives after the click; a redraw in between would close the book.
+$('#book-list').addEventListener('click', event=>{
+  const el = event.target.closest('summary')?.parentElement;
+  if (!el?.matches('.book-group')) return;
+  if (el.open) bookExpanded.delete(el.dataset.group); else bookExpanded.add(el.dataset.group);
+});
 $('#book-list').addEventListener('toggle', event=>{
   const el=event.target;
   if (el.matches('details[data-group]')) {

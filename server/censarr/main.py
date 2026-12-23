@@ -1855,7 +1855,12 @@ def audiobook_jobs(payload: dict):
 
 
 @app.get("/api/jobs")
-def list_jobs(limit: int = 100, include_finished: bool = False):
+def list_jobs(limit: int | None = None, include_finished: bool = False):
+    # Everything still open, however many: the page counts, selects and orders
+    # from this list, so a cut-off one is wrong and not just short. Finished
+    # jobs only ever grow, so those keep a limit.
+    if limit is None:
+        limit = 100 if include_finished else -1
     rows = [dict(r) for r in db.recent(limit, include_finished=include_finished)]
     counts = db.count_by_status()
     return {"items": rows, "busy": worker.busy, "holding": worker.holding,

@@ -898,6 +898,21 @@ def test_risky_audiobook_settings_ask_first_and_errors_show_in_place(desk, demo,
     assert config.load().audiobook_backup_days == 30
 
 
+def test_a_long_queue_shows_every_job(desk, demo):
+    for i in range(250):
+        db.enqueue("episode", "Long Show", f"/tv/long/{i}.mkv", subtitle=f"Part {i}")
+    waiting = db.count_by_status()["queued"]
+    assert waiting > 250
+    page = desk.go("queue")
+    page.locator("#job-list h2", has_text=f"Up next · {waiting}").wait_for()
+    assert page.locator("#job-list .pick").count() == waiting
+    last = page.locator("#job-list .pick").last
+    last.scroll_into_view_if_needed()
+    page.locator('[data-action="pick-show"]', has_text="Long Show").first.click()
+    page.locator("#selection-count", has_text=f"250 selected of {waiting}").wait_for()
+    assert desk.errors == []
+
+
 def test_audiobook_list_follows_the_queue(desk, demo, tmp_path):
     path = _one_book(demo, tmp_path)
     page = desk.go("audiobooks")
@@ -921,6 +936,8 @@ def test_audiobook_list_follows_the_queue(desk, demo, tmp_path):
 def test_audiobook_job_that_finishes_before_a_poll_is_noticed(desk, demo, tmp_path):
     path = _one_book(demo, tmp_path)
     job = db.enqueue("audiobook", "Story", str(path), action="scan")
+    for i in range(120):        # a long queue must not hide it
+        db.enqueue("episode", "Long Show", f"/tv/long/{i}.mkv")
     page = desk.go("audiobooks")
     # The list was read with the job queued; no poll has seen it since.
     page.evaluate("bookActiveJobs = new Set()")
@@ -928,6 +945,17 @@ def test_audiobook_job_that_finishes_before_a_poll_is_noticed(desk, demo, tmp_pa
     page.locator(".book-group summary").click()
     page.get_by_role("button", name="Censor", exact=True).wait_for(timeout=20000)
     assert desk.errors == []
+
+
+def test_a_book_stays_open_when_the_list_redraws_as_it_opens(desk, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    page = desk.go("audiobooks")
+    page.locator("#book-status", has_text="1 book").wait_for()
+    toggle = "() => { document.querySelector('.book-group summary').click(); renderBooks(); }"
+    page.evaluate(toggle)
+    assert page.locator(".book-group").get_attribute("open") is not None
+    page.evaluate(toggle)
+    assert page.locator(".book-group").get_attribute("open") is None
 
 
 def test_audiobook_page_says_scans_take_a_long_time(phone, demo, tmp_path):
