@@ -719,12 +719,11 @@ details.menu .menu-list .note { font-size: .78rem; color: var(--muted); padding:
 #monitor-status:not(:empty) { margin: -6px 0 16px; }
 
 /* Audiobook library: existing rows, switches and panels, grouped by book. */
-.book-config summary, .book-group summary {
+.book-group summary {
   cursor: pointer; list-style-position: inside; overflow-wrap: anywhere;
 }
-.book-config summary .muted { margin-left: 10px; font-size: .85rem; }
-.book-config[open] summary { margin-bottom: 6px; }
-#book-check-result { margin-top: 10px; white-space: pre-line; }
+#books-result { white-space: pre-line; overflow-wrap: anywhere; }
+#s-audiobooks .test-row { margin-bottom: 20px; }
 .book-toolbar .actions, .book-group .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 #book-time-note { margin: 10px 0 14px; max-width: 75ch; }
 #book-status { margin: 8px 0 12px; overflow-wrap: anywhere; }
@@ -735,7 +734,6 @@ details.menu .menu-list .note { font-size: .78rem; color: var(--muted); padding:
 .book-group .sub { overflow-wrap: anywhere; }
 .book-group .book-problem { color: var(--error); }
 @media (max-width: 520px) {
-  .book-toolbar .fields.two, .book-config .fields.two { grid-template-columns: minmax(0, 1fr); }
-  .book-config summary .muted { display: block; margin: 6px 0 0 18px; }
+  .book-toolbar .fields.two { grid-template-columns: minmax(0, 1fr); }
   .book-group { padding: 12px; }
 }

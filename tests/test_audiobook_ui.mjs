@@ -49,12 +49,12 @@ test('bulk action uses exactly the displayed eligible revision tokens', async ()
   assert.equal(body.confirm,'MODIFY AUDIOBOOKS');
   assert.equal(body.ids.length,2);
 });
-test('changes to settings and failed discovery disable queue actions', async () => {
+test('loading and failed discovery disable queue actions', async () => {
   const f=fixture([row('a','Part 1')]);
-  f.run('bookDirty=true;bookControls()');
+  f.run('bookLoading=true;bookControls()');
   assert.equal(f.elements.get('#book-clean-all').disabled,true);
   assert.equal(await f.run("queueBooks('clean',['a'])"),false);
-  f.run('bookDirty=false;bookReady=false;bookControls()');
+  f.run('bookLoading=false;bookReady=false;bookControls()');
   assert.equal(f.elements.get('#book-scan-all').disabled,true);
   assert.equal(f.calls.length,0);
 });

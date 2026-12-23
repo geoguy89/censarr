@@ -348,18 +348,6 @@ async function route() {
     }
   }
 
-  if (leaving === 'audiobooks' && view !== 'audiobooks' && bookDirty) {
-    const answer = await ask('Leave without saving?',
-      'Your changes to the audiobook library settings have not been saved.',
-      [{ label: 'Discard changes', value: 'discard' }, { label: 'Save', value: 'save', primary: true }]);
-    if (answer !== 'discard' && !(answer === 'save' && await saveBookSettings())) {
-      // Back may already have returned here while the question was open.
-      if (parseHash().view !== 'audiobooks') { restoringHash = true; location.hash = '#/audiobooks'; }
-      return;
-    }
-    bookDirty = false;
-  }
-
   state.view = view;
   $$('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
   $$('[data-nav]').forEach((a) => {
@@ -379,7 +367,7 @@ async function route() {
   if (view === 'home') loadHome();
   if (view === 'shows' && !state.shows) loadShows();
   if (view === 'movies' && !state.movies) loadMovies();
-  if (view === 'audiobooks' && !(leaving === 'audiobooks' && bookDirty)) loadAudiobooks();
+  if (view === 'audiobooks') refreshBooks();
   if (view === 'upcoming') loadCalendar();
   if (view === 'queue') renderQueue();
   if (view === 'cleaned') loadCleaned();
@@ -1987,6 +1975,11 @@ function collect() {
     judge_url: F('judge_url').value.trim(), judge_model: F('judge_model').value.trim(),
     judge_threads: Number(F('judge_threads').value),
     media_server: radio('media_server') || 'none',
+    chaptarr: { url: F('chaptarr.url').value.trim(), api_key: F('chaptarr.api_key').value.trim(), enabled: F('chaptarr.enabled').checked },
+    audiobook_discovery: F('audiobook_discovery').value,
+    audiobook_roots: F('audiobook_roots').value.split('\n').map((line) => line.trim()).filter(Boolean),
+    audiobook_auto: F('audiobook_auto').checked,
+    audiobook_backup_days: F('audiobook_backup_days').value,
     hold_policy: F('hold_policy').value,
     bitrate_surround: F('bitrate_surround').value.trim(), bitrate_stereo: F('bitrate_stereo').value.trim(),
     ffmpeg_threads: F('ffmpeg_threads').value, compute_type: F('compute_type').value,
@@ -2010,12 +2003,13 @@ form.addEventListener('change', (e) => {
   if (e.target.name === 'media_server') { renderMediaServer(); mediaNow(); }
   if (e.target.name === 'asr_backend') renderAsrBackend();
   if (e.target.name === 'device') renderHardwareNote();
+  if (e.target.name === 'audiobook_discovery') renderAudiobookSource();
   if (e.target.name === 'censored_audio_priority') renderAudioPriority();
   if (e.target.getAttribute('aria-invalid')) clearError(e.target.name);
   markDirty();
 });
 form.addEventListener('input', (e) => { if (e.target.getAttribute('aria-invalid')) clearError(e.target.name); });
-window.addEventListener('beforeunload', (e) => { if (settingsDirty || bookDirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (settingsDirty) { e.preventDefault(); e.returnValue = ''; } });
 
 async function loadSettings({ fill = true, force = false } = {}) {
   if (state.settings && !force && form._filled) return state.settings;
@@ -2073,6 +2067,12 @@ function fillSettings(s) {
   set('judge_keep_alive', s.judge_keep_alive);
   F('keep_backup').checked = !!s.keep_backup;
   F('subtitle_track').checked = s.subtitle_track !== false;
+  F('chaptarr.enabled').checked = !!s.chaptarr.enabled;
+  set('chaptarr.url', s.chaptarr.url); set('chaptarr.api_key', s.chaptarr.api_key);
+  set('audiobook_discovery', s.audiobook_discovery || 'chaptarr');
+  set('audiobook_roots', s.audiobook_roots.join('\n'));
+  set('audiobook_backup_days', s.audiobook_backup_days);
+  F('audiobook_auto').checked = !!s.audiobook_auto;
 
   $('#categories').innerHTML = '<legend class="sr-only">Word lists</legend>' + s.available_categories.map((c) => `
     <label class="toggle"><span class="grow">${esc(c.label)}<span>${c.count} words and phrases</span></span>
@@ -2088,6 +2088,8 @@ function fillSettings(s) {
   set('hold_policy', s.hold_policy);
   renderAsrBackend();
   renderAudioPriority();
+  renderAudiobookSource();
+  $('#books-result').textContent = '';
   clearErrors();
   form._filled = true;
   snapshot = JSON.stringify(collect());
@@ -2181,6 +2183,28 @@ function renderAsrBackend() {
   $('#asr-builtin').hidden = remote;
 }
 
+function renderAudiobookSource() {
+  const folders = F('audiobook_discovery').value === 'folders';
+  $('#books-connection').hidden = folders;
+  $('#books-source-hint').textContent = folders
+    ? 'Finds audio files on disk, including ones Chaptarr does not know about.'
+    : 'Mount your books into this container at the paths Chaptarr reports.';
+  $('#books-test').textContent = folders ? 'Check folders' : 'Check connection and folders';
+}
+
+/* Two audiobook choices reach files nobody picked, so saving asks first. */
+async function confirmAudiobookPolicy(next, saved) {
+  const auto = next.chaptarr.enabled && next.audiobook_auto
+    && !(saved?.chaptarr.enabled && saved.audiobook_auto);
+  const discard = next.audiobook_backup_days.trim() !== '' && Number(next.audiobook_backup_days) === 0
+    && saved?.audiobook_backup_days !== 0;
+  if (!auto && !discard) return true;
+  return await ask('Save these audiobook settings?', [
+    auto ? 'Every audiobook in your folders will be censored automatically, including the ones you already have.' : '',
+    discard ? 'Original files will be deleted once each censored file is checked, so they cannot be restored.' : '',
+  ].filter(Boolean).join(' '), [{ label: 'Save', value: 'yes', primary: true }], { danger: true }) === 'yes';
+}
+
 function renderAudioPriority() {
   const wrap = $('#priority-apply-wrap');
   if (!wrap) return;
@@ -2265,6 +2289,7 @@ function showErrors(errors) {
   });
   // Hidden sections cannot take focus: show the one the error is in.
   if (errors.asr_url) { $$('input[name="asr_backend"]').forEach((r) => { r.checked = r.value === 'remote'; }); renderAsrBackend(); }
+  if (errors['chaptarr.url'] || errors['chaptarr.api_key']) $('#books-connection').hidden = false;
   if (first) {
     first.scrollIntoView({ block: 'center' });
     if (first.focus) first.focus({ preventScroll: true });
@@ -2273,10 +2298,18 @@ function showErrors(errors) {
 
 async function saveSettings() {
   const btn = $('#settings-save');
+  const payload = collect();
+  if (!(await confirmAudiobookPolicy(payload, state.settings))) return false;
+  // Automatic censoring replaces files. A page left open since before these
+  // were changed elsewhere must not put its old values back.
+  const loaded = JSON.parse(snapshot);
+  ['chaptarr', 'audiobook_discovery', 'audiobook_roots', 'audiobook_auto', 'audiobook_backup_days']
+    .filter((key) => JSON.stringify(payload[key]) === JSON.stringify(loaded[key]))
+    .forEach((key) => { delete payload[key]; });
   setBusy(btn, true);
   const before = state.settings?.library_source;
   try {
-    await api('/api/settings', { method: 'PUT', body: collect() });
+    await api('/api/settings', { method: 'PUT', body: payload });
   } catch (err) {
     setBusy(btn, false);
     if (err.errors) {
@@ -2305,6 +2338,26 @@ function discardSettings() {
   if (state.settings) fillSettings(state.settings);
 }
 $('#settings-discard').addEventListener('click', discardSettings);
+
+$('#books-test').addEventListener('click', async () => {
+  const p = collect();
+  const btn = $('#books-test');
+  const result = $('#books-result');
+  setBusy(btn, true);
+  result.className = 'test-result'; result.textContent = 'Checking…';
+  try {
+    const data = await api('/api/audiobooks/check', { method: 'POST', body: {
+      roots: p.audiobook_roots, discovery: p.audiobook_discovery, url: p.chaptarr.url, api_key: p.chaptarr.api_key } });
+    showResult(result, data.ok, [
+      data.chaptarr ? `Connected to ${data.chaptarr.app} ${data.chaptarr.version}` : '',
+      data.api_error || '',
+      data.ok ? (data.write_ready ? 'Ready to scan and censor' : 'Ready to scan. Censoring needs a folder Cens-arr can write to.') : '',
+      ...(data.chaptarr_roots || []).map((r) => `Chaptarr's folder: ${r.path}`),
+      ...data.roots.map((r) => `${r.path}: ${!r.readable ? 'missing or unreadable' : r.writable ? 'can read and write' : 'read-only'}`),
+    ].filter(Boolean).join('\n'));
+  } catch (err) { showResult(result, false, err.message); }
+  finally { setBusy(btn, false); }
+});
 
 /* Which section is on screen, for the index. */
 if ('IntersectionObserver' in window) {
@@ -2716,8 +2769,6 @@ let bookLimit = 50;
 let bookReady = false;
 let bookLoading = false;
 let bookSubmitting = false;
-let bookDirty = false;
-let bookSaved = null;
 let bookRequest = 0;
 const bookExpanded = new Set();
 // A finished job changes a file's state, so the list is read again - quietly,
@@ -2732,53 +2783,11 @@ const bookLabels = { unscanned:'Unscanned', scanned:'Scanned', censored:'Censore
   'review required':'Review required', 'recovery required':'Recovery required' };
 
 function bookControls() {
-  const locked = bookLoading || bookSubmitting || bookDirty || !bookReady;
-  $('#book-refresh').disabled = bookLoading || bookSubmitting || bookDirty;
+  const locked = bookLoading || bookSubmitting || !bookReady;
+  $('#book-refresh').disabled = bookLoading || bookSubmitting;
   $('#book-scan-all').disabled = locked || !bookItems.some(b => b.actions.includes('scan'));
   $('#book-clean-all').disabled = locked || !bookItems.some(b => b.actions.includes('clean'));
   for (const button of $$('#book-list [data-book-action]')) button.disabled = locked;
-}
-function bookSourceHint() {
-  const folders = $('#book-discovery').value === 'folders';
-  $('#book-connection').hidden = folders;
-  $('#book-source-hint').textContent = folders
-    ? 'Scans every supported audio file in approved folders, including files not indexed by Chaptarr.'
-    : 'Uses only files managed by Chaptarr. The same library paths must be mounted in Cens-arr.';
-  $('#book-test').textContent = folders ? 'Check folders' : 'Check connection and folders';
-}
-function bookSettingsPayload() {
-  return { chaptarr:{url:$('#book-url').value, api_key:$('#book-key').value, enabled:$('#book-enabled').checked},
-    audiobook_discovery:$('#book-discovery').value,
-    audiobook_roots:$('#book-roots').value.split('\n').map(s=>s.trim()).filter(Boolean),
-    audiobook_auto:$('#book-auto').checked, audiobook_backup_days:Number($('#book-retention').value) };
-}
-async function loadAudiobooks() {
-  const request = ++bookRequest;
-  bookReady = false; bookLoading = true; bookDirty = false; bookControls();
-  $('#book-status').textContent = 'Loading audiobook settings…';
-  try {
-    const settings = await api('/api/settings');
-    if (request !== bookRequest) return;
-    $('#book-url').value = settings.chaptarr.url;
-    $('#book-key').value = settings.chaptarr.api_key;
-    $('#book-enabled').checked = settings.chaptarr.enabled;
-    $('#book-discovery').value = settings.audiobook_discovery || 'chaptarr';
-    $('#book-auto').checked = settings.audiobook_auto;
-    $('#book-roots').value = settings.audiobook_roots.join('\n');
-    $('#book-retention').value = settings.audiobook_backup_days;
-    bookSaved = bookSettingsPayload();
-    bookSourceHint();
-    $('#book-config-summary').textContent = settings.chaptarr.enabled
-      ? (settings.audiobook_discovery === 'folders' ? 'Approved folders' : 'Chaptarr') : 'Disabled';
-    $('#audiobook-config').open = !settings.chaptarr.enabled;
-    await refreshBooks();
-  } catch (err) {
-    if (request !== bookRequest) return;
-    bookItems = []; bookReady = false; renderBooks();
-    $('#book-status').textContent = err.message;
-  } finally {
-    if (request === bookRequest) { bookLoading = false; bookControls(); }
-  }
 }
 async function refreshBooks({ fresh = false } = {}) {
   const request = ++bookRequest;
@@ -2791,12 +2800,11 @@ async function refreshBooks({ fresh = false } = {}) {
     bookLimit = 50;
     bookReady = data.enabled;
     renderBooks();
-    if (!data.enabled) $('#book-status').textContent = 'Enable and configure an audiobook library to browse files.';
-    else if (!bookItems.length) $('#book-status').textContent = 'No supported audiobook files found. Check the approved roots and Docker mounts.';
+    if (!data.enabled) $('#book-status').textContent = 'Audiobooks are off. Turn them on in Audiobook settings.';
+    else if (!bookItems.length) $('#book-status').textContent = 'No supported audiobook files found. Check the audiobook folders in Audiobook settings, and the Docker mounts.';
   } catch (err) {
     if (request !== bookRequest) return;
     bookItems = []; renderBooks(); $('#book-status').textContent = err.message;
-    $('#audiobook-config').open = true;
   } finally {
     if (request === bookRequest) { bookLoading = false; bookControls(); }
   }
@@ -2823,7 +2831,7 @@ function followBookJobs(jobs) {
   return syncBooks();
 }
 async function syncBooks() {
-  const blocked = () => bookLoading || bookSubmitting || bookDirty || !bookReady;
+  const blocked = () => bookLoading || bookSubmitting || !bookReady;
   if (!bookStale || bookSyncing || blocked() || Date.now() - bookSyncedAt < BOOK_SYNC_MS) return;
   const request = bookRequest;
   bookSyncing = true; bookStale = false;
@@ -2905,7 +2913,7 @@ function bookTimeWarning(count) {
     : 'Each file is listened to in full, one at a time. Whole books can take several hours each, so a large batch can take days or weeks.';
 }
 async function queueBooks(action, ids, all = false, supplied = null) {
-  if (bookSubmitting || (!supplied && (!bookReady || bookLoading || bookDirty))) return false;
+  if (bookSubmitting || (!supplied && (!bookReady || bookLoading))) return false;
   const candidates = supplied || bookItems.filter(b => all || ids.includes(b.id));
   const chosen = candidates.filter(b => b.actions.includes(action));
   if (!chosen.length) { toast('No eligible audiobook files for this action'); return false; }
@@ -2947,48 +2955,6 @@ async function requeueBook(job) {
     return queueBooks(action,[item.id],false,[item]);
   } catch(err) { toast(err.message,{error:true}); return false; }
 }
-$('#audiobook-form').addEventListener('input', () => {
-  bookDirty = true; bookSourceHint(); bookControls();
-  $('#book-status').textContent = 'Save settings before queueing audiobook files.';
-  $('#book-check-result').textContent = '';
-});
-async function saveBookSettings() {
-  if (!$('#audiobook-form').reportValidity()) return false;
-  const payload = bookSettingsPayload();
-  const enablingAuto = payload.chaptarr.enabled && payload.audiobook_auto && (!bookSaved?.audiobook_auto || !bookSaved?.chaptarr.enabled);
-  const discard = payload.audiobook_backup_days === 0 && bookSaved?.audiobook_backup_days !== 0;
-  if (enablingAuto || discard) {
-    if (await ask('Confirm audiobook policy',[
-      enablingAuto ? 'Automatic processing includes existing and new files across all approved roots.' : '',
-      discard ? 'Original backups will be discarded after verified replacement. Restoration will not be possible.' : ''
-    ].filter(Boolean).join(' '),[{label:'Save policy',value:'yes',primary:true}],{danger:true}) !== 'yes') return false;
-  }
-  setBusy($('#book-save'),true);
-  try {
-    await api('/api/settings',{method:'PUT',body:payload});
-    toast('Audiobook settings saved');
-    return true;
-  } catch(err) { toast(err.message,{error:true}); return false; }
-  finally { setBusy($('#book-save'),false); }
-}
-$('#audiobook-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (await saveBookSettings()) await loadAudiobooks();
-});
-$('#book-test').addEventListener('click',async () => {
-  const p = bookSettingsPayload();
-  const result = $('#book-check-result');
-  setBusy($('#book-test'),true); result.textContent = 'Checking…';
-  try {
-    const data = await api('/api/audiobooks/check',{method:'POST',body:{
-      roots:p.audiobook_roots, discovery:p.audiobook_discovery, url:p.chaptarr.url, api_key:p.chaptarr.api_key}});
-    result.textContent = [data.chaptarr ? `Connected to ${data.chaptarr.app} ${data.chaptarr.version}` : '',
-      data.api_error || '', data.ok ? (data.write_ready ? 'Ready for scan or write' : 'Ready for read-only scans; writing disabled') : '', ...(data.chaptarr_roots || []).map(r=>`Chaptarr root: ${r.path}`),
-      ...data.roots.map(r=>`${r.path}: ${!r.readable ? 'missing or unreadable' : r.writable ? 'read/write' : 'read-only (scan only)'}`)].filter(Boolean).join('\n');
-    result.className = 'test-result '+(data.ok ? 'good' : 'bad');
-  } catch(err) { result.textContent = err.message; result.className = 'test-result bad'; }
-  finally { setBusy($('#book-test'),false); }
-});
 $('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
 for (const id of ['book-search','book-filter']) {
   $('#'+id).addEventListener('input',()=>{bookLimit=50;renderBooks();});

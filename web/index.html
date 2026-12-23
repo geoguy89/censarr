@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=8">
+<link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -169,45 +169,12 @@
 
     <section class="view" id="view-audiobooks" data-title="Audiobooks" hidden>
       <header class="page-head"><h1 tabindex="-1">Audiobooks</h1></header>
-      <details class="panel book-config" id="audiobook-config" open>
-        <summary><strong>Library settings</strong><span class="muted" id="book-config-summary"></span></summary>
-        <form id="audiobook-form">
-          <div class="fields two">
-            <div class="field"><label for="book-discovery">Library source</label>
-              <select id="book-discovery">
-                <option value="chaptarr">Chaptarr (managed files only)</option>
-                <option value="folders">Approved folders (direct scan)</option>
-              </select>
-              <p class="hint" id="book-source-hint">Uses Chaptarr's managed file catalog.</p>
-            </div>
-            <div class="field"><label for="book-retention">Original backup retention (days)</label>
-              <input id="book-retention" type="number" min="-1" max="3650" value="30" required>
-              <p class="hint">-1 keeps backups indefinitely; 0 discards after verified replacement.</p>
-            </div>
-          </div>
-          <div class="fields two" id="book-connection">
-            <div class="field"><label for="book-url">Chaptarr URL</label><input id="book-url" type="url" placeholder="http://chaptarr:8789"></div>
-            <div class="field"><label for="book-key">API key</label><input id="book-key" type="password" autocomplete="off"></div>
-          </div>
-          <div class="fields">
-            <div class="field"><label for="book-roots">Approved audiobook roots</label>
-              <textarea id="book-roots" rows="2" placeholder="/audiobooks"></textarea>
-              <p class="hint">One absolute container path per line. Original files are replaced at these paths; backups live outside the library.</p>
-            </div>
-            <label class="switch"><input id="book-enabled" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span> Enable audiobooks</label>
-            <label class="switch"><input id="book-auto" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span> Automatically censor existing and new files</label>
-            <p class="hint">Leave automatic censorship off until a single audiobook has been tested. Turning it off does not cancel jobs already queued.</p>
-          </div>
-          <div class="test-row"><button type="button" class="btn secondary" id="book-test">Check connection and folders</button>
-          <button class="btn primary" type="submit" id="book-save">Save settings</button></div>
-          <div id="book-check-result" class="test-result" role="status"></div>
-        </form>
-      </details>
       <div class="book-toolbar">
         <div class="actions">
           <button type="button" class="btn secondary" id="book-refresh">Refresh library</button>
           <button type="button" class="btn secondary" id="book-scan-all" disabled>Scan all</button>
           <button type="button" class="btn" id="book-clean-all" disabled>Censor all</button>
+          <a class="btn ghost" id="book-settings-link" href="#/settings/audiobooks"><svg class="i"><use href="#i-settings"/></svg>Audiobook settings</a>
         </div>
         <p class="hint" id="book-time-note"><strong>Audiobooks take a long time.</strong> Cens-arr listens to every minute, and most books run for many hours. Expect a couple of hours or more for a 10-hour book with a graphics card, and much longer without one. Jobs run one at a time and share the queue with your shows and movies. You can close this page while they run. Censoring a file you have already scanned is quicker, because it reuses what the scan heard.</p>
         <div class="fields two">
@@ -364,6 +331,7 @@
             <li><a href="#/settings/muting" data-section="muting"><svg class="i"><use href="#i-mute"/></svg>Muting</a></li>
             <li><a href="#/settings/judge" data-section="judge"><svg class="i"><use href="#i-chat"/></svg>Second opinion</a></li>
             <li><a href="#/settings/server" data-section="server"><svg class="i"><use href="#i-server"/></svg>Media server</a></li>
+            <li><a href="#/settings/audiobooks" data-section="audiobooks"><svg class="i"><use href="#i-queue"/></svg>Audiobooks</a></li>
             <li><a href="#/settings/advanced" data-section="advanced"><svg class="i"><use href="#i-cpu"/></svg>Advanced</a></li>
             <li><a href="#/settings/security" data-section="security"><svg class="i"><use href="#i-lock"/></svg>Who can use this<span class="state" data-state="login"></span></a></li>
           </ul>
@@ -749,10 +717,66 @@
               </div>
             </section>
 
+            <!-- ------------------------------------------------- audiobooks -->
+            <section class="panel" id="s-audiobooks" aria-labelledby="s-audiobooks-h">
+              <header class="panel-head">
+                <h2 id="s-audiobooks-h"><span class="step">7</span>Audiobooks <span class="tag-optional">optional</span></h2>
+                <p class="muted">Lists your books on the Audiobooks page, where you
+                  choose what to scan or censor. Unlike shows and films, a censored
+                  audiobook replaces the file, and the original is kept as a backup.</p>
+              </header>
+              <div class="field"><label class="switch">
+                <input id="f-books-enabled" type="checkbox" name="chaptarr.enabled" role="switch">
+                <span class="track" aria-hidden="true"></span>
+                <span>Turn on audiobooks</span></label></div>
+              <div class="fields two">
+                <div class="field"><label for="f-books-discovery">Where the list of books comes from</label>
+                  <select id="f-books-discovery" name="audiobook_discovery">
+                    <option value="chaptarr">Chaptarr (files it manages)</option>
+                    <option value="folders">The folders below (every supported file)</option>
+                  </select>
+                  <p class="hint" id="books-source-hint"></p>
+                  <p class="error-text" data-error-for="audiobook_discovery"></p></div>
+              </div>
+              <div class="service" id="books-connection">
+                <h3>Chaptarr</h3>
+                <div class="fields two">
+                  <div class="field"><label for="f-chaptarr-url">Address</label>
+                    <input id="f-chaptarr-url" name="chaptarr.url" inputmode="url" autocomplete="off" placeholder="http://chaptarr:8789">
+                    <p class="error-text" data-error-for="chaptarr.url"></p></div>
+                  <div class="field"><label for="f-chaptarr-key">API key</label>
+                    <input id="f-chaptarr-key" name="chaptarr.api_key" type="password" autocomplete="off">
+                    <p class="hint">Chaptarr → Settings → General.</p>
+                    <p class="error-text" data-error-for="chaptarr.api_key"></p></div>
+                </div>
+              </div>
+              <div class="fields two">
+                <div class="field"><label for="f-books-roots">Audiobook folders</label>
+                  <textarea id="f-books-roots" name="audiobook_roots" rows="2" placeholder="/audiobooks"></textarea>
+                  <p class="hint">One per line, as this container sees them. Cens-arr
+                    only touches audiobooks inside these folders.</p>
+                  <p class="error-text" data-error-for="audiobook_roots"></p></div>
+                <div class="field"><label for="f-books-days">Keep original files for</label>
+                  <div class="unit"><input id="f-books-days" name="audiobook_backup_days" type="number" min="-1" max="3650" step="1"><span>days</span></div>
+                  <p class="hint">-1 keeps them forever. 0 deletes each one once its
+                    censored file is checked, so it can never be restored.</p>
+                  <p class="error-text" data-error-for="audiobook_backup_days"></p></div>
+              </div>
+              <div class="test-row"><button type="button" class="btn secondary sm" id="books-test">Check connection and folders</button>
+                <span class="test-result" id="books-result" role="status"></span></div>
+              <div class="field"><label class="switch">
+                <input type="checkbox" name="audiobook_auto" role="switch">
+                <span class="track" aria-hidden="true"></span>
+                <span>Censor every audiobook automatically</span></label>
+                <p class="hint">Covers the books you already have and new ones. Leave it
+                  off until you have tried a single book. Turning it off does not
+                  cancel jobs already queued.</p></div>
+            </section>
+
             <!-- --------------------------------------------------- advanced -->
             <section class="panel" id="s-advanced" aria-labelledby="s-advanced-h">
               <header class="panel-head">
-                <h2 id="s-advanced-h"><span class="step">7</span>Advanced</h2>
+                <h2 id="s-advanced-h"><span class="step">8</span>Advanced</h2>
                 <p class="muted">Rarely worth changing.</p>
               </header>
               <div class="fields three">
@@ -799,7 +823,7 @@
           <!-- ------------------------------------------------------ security -->
           <section class="panel" id="s-security" aria-labelledby="s-security-h" hidden>
             <header class="panel-head">
-              <h2 id="s-security-h"><span class="step">8</span>Who can use this</h2>
+              <h2 id="s-security-h"><span class="step">9</span>Who can use this</h2>
             </header>
             <div id="security"></div>
           </section>
@@ -852,6 +876,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=16"></script>
+<script src="/static/app.js?v=17"></script>
 </body>
 </html>

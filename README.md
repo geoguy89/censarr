@@ -761,12 +761,12 @@ MIT — see [LICENSE](LICENSE).
 
 ## Experimental audiobook support (Chaptarr)
 
-The Audiobooks page is independent of the Movies/Shows library source. Enter
-the Chaptarr URL and API key, enable it and list the exact absolute audiobook
+The Audiobooks page is independent of the Movies/Shows library source. In
+**Settings → Audiobooks**, enter the Chaptarr URL and API key, enable it and list the exact absolute audiobook
 root paths as seen inside the Censarr container. Mount read-only for the first scan pilot; switch to read/write only when ready to test in-place censorship.
 Keep the persistent `/config` volume separate from media directories. For large libraries consider a dedicated volume mounted at `/config/audiobook-backups` to avoid filling the appdata pool.
-If the Chaptarr catalog is slow or unavailable, select **Approved folders
-(direct scan)** under Library source. This explicitly scans only supported
+If the Chaptarr catalog is slow or unavailable, select **The folders
+below** under *Where the list of books comes from*. This explicitly scans only supported
 audio files in the configured roots, including files Chaptarr has not
 indexed. Hidden paths and symlinks are excluded. API mode remains the
 default and never automatically falls back to directory scanning.

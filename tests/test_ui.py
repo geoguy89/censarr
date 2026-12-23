@@ -745,7 +745,6 @@ def test_audiobook_ui_disabled_and_failed_discovery(desk, demo):
     page.locator("#book-status", has_text="Chaptarr unavailable").wait_for()
     assert page.get_by_role("button", name="Scan all", exact=True).is_disabled()
     assert page.get_by_role("button", name="Censor all", exact=True).is_disabled()
-    assert page.locator("#audiobook-config").get_attribute("open") is not None
 
 
 def _one_book(demo, tmp_path):
@@ -758,22 +757,90 @@ def _one_book(demo, tmp_path):
     return path
 
 
-def test_leaving_unsaved_audiobook_settings_asks_first(desk, demo, tmp_path):
-    _one_book(demo, tmp_path)
-    page = desk.go("audiobooks")
-    page.locator("#book-status", has_text="1 book").wait_for()
-    page.locator("#audiobook-config > summary").click()
-    page.locator("#book-retention").fill("45")
-    page.locator(".sidebar [data-nav=queue]").click()
-    page.locator("#ask", has_text="Leave without saving?").wait_for()
-    page.keyboard.press("Escape")
-    page.wait_for_url("**/#/audiobooks")
-    assert page.locator("#book-retention").input_value() == "45"
-    page.locator(".sidebar [data-nav=queue]").click()
-    page.locator("#ask").get_by_role("button", name="Save").click()
-    page.locator("#view-queue h1").wait_for()
-    assert config.load().audiobook_backup_days == 45
+@pytest.mark.parametrize("size", ["desk", "phone"])
+def test_audiobook_settings_live_in_settings(request, size, demo, tmp_path):
+    p = request.getfixturevalue(size)
+    root = tmp_path.resolve() / "audiobooks"
+    (root / "Story").mkdir(parents=True)
+    (root / "Story" / "Story.m4b").write_bytes(b"sample")
+    before = config.load()
+    page = p.go("audiobooks")
+    page.locator("#book-status", has_text="Audiobooks are off").wait_for()
+    page.get_by_role("link", name="Audiobook settings").click()
+    page.locator("#s-audiobooks h2").wait_for()
+    page.wait_for_timeout(600)
+    assert page.locator("#s-audiobooks-h").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }")
+    page.locator("#s-audiobooks .switch", has_text="Turn on audiobooks").click()
+    page.get_by_label("Where the list of books comes from").select_option("folders")
+    assert page.locator("#books-connection").is_hidden()
+    page.get_by_label("Audiobook folders").fill(str(root))
+    page.locator("#books-test").click()
+    page.locator("#books-result.good", has_text="Ready to scan and censor").wait_for()
+    assert page.evaluate("document.scrollingElement.scrollWidth - innerWidth") <= 0
+    page.locator("#settings-save").click()
+    page.locator(".toast", has_text="Settings saved").wait_for()
+    saved = config.load()
+    assert saved.chaptarr.enabled and saved.audiobook_roots == [str(root)]
+    assert not saved.audiobook_auto and saved.audiobook_backup_days == before.audiobook_backup_days
+    assert (saved.plex_token, saved.sonarr.api_key, saved.categories) == (
+        before.plex_token, before.sonarr.api_key, before.categories)
+    p.go("audiobooks").locator("#book-status", has_text="1 book").wait_for()
+    assert p.errors == []
+
+
+def test_saving_other_settings_keeps_the_audiobook_ones(desk, demo, tmp_path):
+    root = tmp_path.resolve() / "audiobooks"
+    root.mkdir()
+    demo.configure(chaptarr=config.ArrConfig(url="http://chaptarr:8789", api_key="real-key", enabled=True),
+                   audiobook_roots=[str(root)], audiobook_auto=True, audiobook_backup_days=0)
+    page = desk.go("settings")
+    page.locator("#f-title").fill("Clean track")
+    page.locator("#settings-save").click()
+    page.locator(".toast", has_text="Settings saved").wait_for()
+    saved = config.load()
+    assert saved.track_title == "Clean track"
+    assert saved.chaptarr == config.ArrConfig(url="http://chaptarr:8789", api_key="real-key", enabled=True)
+    assert (saved.audiobook_roots, saved.audiobook_auto, saved.audiobook_backup_days) == ([str(root)], True, 0)
     assert desk.errors == []
+
+
+def test_a_stale_settings_page_does_not_turn_automatic_back_on(desk, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    demo.configure(audiobook_auto=True)
+    page = desk.go("settings")
+    page.locator("#f-title").fill("Clean track")
+    demo.configure(audiobook_auto=False)
+    page.locator("#settings-save").click()
+    page.locator(".toast", has_text="Settings saved").wait_for()
+    assert config.load().track_title == "Clean track"
+    assert config.load().audiobook_auto is False
+
+
+def test_risky_audiobook_settings_ask_first_and_errors_show_in_place(desk, demo, tmp_path):
+    _one_book(demo, tmp_path)
+    page = desk.go("settings/audiobooks")
+    days = page.get_by_label("Keep original files for")
+    days.fill("0")
+    page.locator("#settings-save").click()
+    page.locator("#ask", has_text="cannot be restored").wait_for()
+    page.keyboard.press("Escape")
+    assert config.load().audiobook_backup_days == 30
+    page.locator("#s-audiobooks .switch", has_text="automatically").click()
+    page.locator("#settings-save").click()
+    page.locator("#ask", has_text="censored automatically").wait_for()
+    page.keyboard.press("Escape")
+    assert config.load().audiobook_auto is False
+    page.locator("#s-audiobooks .switch", has_text="automatically").click()
+    days.fill("45")
+    page.get_by_label("Audiobook folders").fill("relative/path")
+    page.locator("#settings-save").click()
+    page.locator('[data-error-for="audiobook_roots"]', has_text="absolute").wait_for()
+    assert config.load().audiobook_backup_days == 30
+    page.locator(".sidebar [data-nav=audiobooks]").click()
+    page.locator("#ask", has_text="Leave without saving?").wait_for()
+    page.locator("#ask").get_by_role("button", name="Discard changes").click()
+    page.locator("#book-status", has_text="1 book").wait_for()
+    assert config.load().audiobook_backup_days == 30
 
 
 def test_audiobook_list_follows_the_queue(desk, demo, tmp_path):
