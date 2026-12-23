@@ -24,7 +24,7 @@ services:
       - /mnt/user/data:/data
       # Optional: your audiobooks, at the container path Chaptarr reports.
       # Censoring replaces the file, so it needs :rw. With :ro you can only scan.
-      # - /mnt/user/Media/books:/audiobooks:rw
+      # - /mnt/user/media/audiobooks:/audiobooks:rw
       # Optional: keep audiobook originals off the appdata cache pool.
       # - /mnt/user/backups/censarr-audiobooks:/config/audiobook-backups:rw
     # Under contention the server should favour Plex, not this. Shares only
