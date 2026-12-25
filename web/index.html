@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Cens-arr">
-<link rel="stylesheet" href="/static/style.css?v=6">
+<link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
 <!-- Icons: drawn for this app, one stroke weight, currentColor. -->
@@ -30,6 +30,7 @@
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
@@ -96,6 +97,7 @@
       <li><a href="#/home" data-nav="home"><svg class="i"><use href="#i-home"/></svg><span>Home</span></a></li>
       <li><a href="#/shows" data-nav="shows"><svg class="i"><use href="#i-tv"/></svg><span>Shows</span></a></li>
       <li><a href="#/movies" data-nav="movies"><svg class="i"><use href="#i-film"/></svg><span>Movies</span></a></li>
+      <li class="secondary"><a href="#/audiobooks" data-nav="audiobooks"><svg class="i"><use href="#i-queue"/></svg><span>Audiobooks</span></a></li>
       <li class="secondary" id="nav-upcoming"><a href="#/upcoming" data-nav="upcoming"><svg class="i"><use href="#i-calendar"/></svg><span>Upcoming</span></a></li>
       <li><a href="#/queue" data-nav="queue"><svg class="i"><use href="#i-queue"/></svg><span>Queue</span><span class="count" id="queue-count" aria-label="waiting"></span></a></li>
       <li class="secondary"><a href="#/cleaned" data-nav="cleaned"><svg class="i"><use href="#i-done"/></svg><span>Censored</span><span class="count subtle" id="cleaned-count"></span></a></li>
@@ -164,6 +166,57 @@
         <span id="show-count" class="muted count-note" aria-live="polite"></span>
       </div>
       <div id="show-grid"></div>
+    </section>
+
+    <section class="view" id="view-audiobooks" data-title="Audiobooks" hidden>
+      <header class="page-head">
+        <h1 tabindex="-1">Audiobooks</h1>
+        <p class="lede lede-row">
+          <button type="button" class="btn secondary sm" id="book-clean-all" disabled
+            title="Queue every audiobook file that can be censored. The files are replaced where they are, and the originals are kept as your settings say.">
+            Censor every audiobook on disk…</button>
+          <button type="button" class="btn secondary sm" id="book-scan-all" disabled
+            title="Listen to every audiobook and report what is found, without changing any files.">
+            Scan every audiobook…</button>
+          <a class="btn ghost sm" id="book-settings-link" href="#/settings/audiobooks"><svg class="i"><use href="#i-settings"/></svg>Audiobook settings</a>
+        </p>
+      </header>
+      <details class="hint" id="book-time-note"><summary><strong>Audiobooks take a long time.</strong> Expect a couple of hours or more for a 10-hour book.</summary>
+        <p>Cens-arr listens to every minute, and most books run for many hours. That estimate is with a graphics card; without one it takes much longer. Jobs run one at a time and share the queue with your shows and movies. You can close this page while they run. Censoring a file you have already scanned is quicker, because it reuses what the scan heard.</p>
+      </details>
+      <div class="toolbar" role="search">
+        <label class="search">
+          <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+          <span class="sr-only">Search audiobooks</span>
+          <input id="book-search" type="search" placeholder="Search audiobooks" autocomplete="off">
+        </label>
+        <label class="select-inline"><span class="sr-only">Show</span>
+          <select id="book-filter">
+            <option value="all">All audiobooks</option>
+            <option value="uncensored">Not censored yet</option>
+            <option value="censored">Censored</option>
+            <option value="attention">Needs attention</option>
+          </select></label>
+        <label class="select-inline"><span class="sr-only">Sort</span>
+          <select id="book-sort">
+            <option value="title">A to Z</option>
+            <option value="author">By author</option>
+            <option value="series">By series</option>
+          </select></label>
+        <div class="view-switch" role="group" aria-label="View">
+          <button type="button" class="btn secondary sm" data-book-view="covers" aria-pressed="true">Covers</button>
+          <button type="button" class="btn secondary sm" data-book-view="list" aria-pressed="false">List</button>
+        </div>
+        <button type="button" class="icon-btn" id="book-refresh" aria-label="Refresh library" title="Refresh library"><svg class="i"><use href="#i-refresh"/></svg></button>
+        <span id="book-count" class="muted count-note" aria-live="polite"></span>
+      </div>
+      <div id="book-progress" class="book-progress" hidden>
+        <span id="book-progress-text" class="muted small"></span>
+        <div class="progress" role="progressbar" aria-label="Updating the audiobook list" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      </div>
+      <p id="book-status" role="status"></p>
+      <div id="book-list"></div>
+      <div id="book-list-end" aria-hidden="true"></div>
     </section>
 
     <!-- ============================================================== movies -->
@@ -241,6 +294,8 @@
       </header>
       <div id="queue-now"></div>
       <div class="toolbar wrap" id="queue-tools">
+        <label class="search"><svg class="i"><use href="#i-search"/></svg><span class="sr-only">Search the queue</span>
+          <input id="queue-search" type="search" placeholder="Search the queue" autocomplete="off"></label>
         <button type="button" class="btn secondary sm" id="check-new">
           <svg class="i"><use href="#i-refresh"/></svg>Check for new episodes and films</button>
         <button type="button" class="btn ghost sm danger-text" id="clear-queue" hidden>Empty the queue</button>
@@ -309,6 +364,7 @@
             <li><a href="#/settings/muting" data-section="muting"><svg class="i"><use href="#i-mute"/></svg>Muting</a></li>
             <li><a href="#/settings/judge" data-section="judge"><svg class="i"><use href="#i-chat"/></svg>Second opinion</a></li>
             <li><a href="#/settings/server" data-section="server"><svg class="i"><use href="#i-server"/></svg>Media server</a></li>
+            <li><a href="#/settings/audiobooks" data-section="audiobooks"><svg class="i"><use href="#i-queue"/></svg>Audiobooks</a></li>
             <li><a href="#/settings/advanced" data-section="advanced"><svg class="i"><use href="#i-cpu"/></svg>Advanced</a></li>
             <li><a href="#/settings/security" data-section="security"><svg class="i"><use href="#i-lock"/></svg>Who can use this<span class="state" data-state="login"></span></a></li>
           </ul>
@@ -694,10 +750,118 @@
               </div>
             </section>
 
+            <!-- ------------------------------------------------- audiobooks -->
+            <section class="panel" id="s-audiobooks" aria-labelledby="s-audiobooks-h">
+              <header class="panel-head">
+                <h2 id="s-audiobooks-h"><span class="step">7</span>Audiobooks <span class="tag-optional">optional</span></h2>
+                <p class="muted">Lists your books on the Audiobooks page, where you
+                  choose what to scan or censor. Unlike shows and films, a censored
+                  audiobook replaces the file, and the original is kept as a backup.</p>
+              </header>
+              <div class="field"><label class="switch">
+                <input id="f-books-enabled" type="checkbox" name="chaptarr.enabled" role="switch">
+                <span class="track" aria-hidden="true"></span>
+                <span>Turn on audiobooks</span></label></div>
+              <div id="books-body">
+              <div class="service" id="books-connection">
+                <h3>Chaptarr</h3>
+                <div class="test-row">
+                  <button type="button" class="btn secondary sm" id="books-connect"><svg class="i"><use href="#i-plug"/></svg><span>Find Chaptarr</span></button>
+                  <span class="test-result" id="books-connect-result" role="status"></span></div>
+                <details class="plain" id="books-manual">
+                  <summary>Enter the address and key myself</summary>
+                  <div class="fields two">
+                    <div class="field"><label for="f-chaptarr-url">Address</label>
+                      <input id="f-chaptarr-url" name="chaptarr.url" inputmode="url" autocomplete="off" placeholder="http://chaptarr:8789">
+                      <p class="error-text" data-error-for="chaptarr.url"></p></div>
+                    <div class="field"><label for="f-chaptarr-key">API key</label>
+                      <input id="f-chaptarr-key" name="chaptarr.api_key" type="password" autocomplete="off">
+                      <p class="hint">Chaptarr → Settings → General.</p>
+                      <p class="error-text" data-error-for="chaptarr.api_key"></p></div>
+                  </div>
+                </details>
+              </div>
+              <div class="service">
+                <h3 id="books-folders-h">Audiobook folder</h3>
+                <p class="hint">Cens-arr only touches audiobooks in here.</p>
+                <ul class="folder-list" id="books-folders" aria-labelledby="books-folders-h"></ul>
+                <textarea name="audiobook_roots" hidden></textarea>
+                <button type="button" class="btn secondary sm" id="books-add">Choose folder</button>
+                <p class="error-text" data-error-for="audiobook_roots"></p>
+                <details class="explain" id="books-mount">
+                  <summary>Folder not in the list? Add it to the container</summary>
+                  <p id="books-mount-missing" hidden></p>
+                  <p>Cens-arr only sees folders that Docker shares with it, so your
+                    audiobooks need their own path on this container.</p>
+                  <p><strong>Unraid:</strong> on the Docker tab, click this container and
+                    choose Edit. Fill in Audiobooks, or use “Add another Path”. The container
+                    path is <code data-books-path>/audiobooks</code>, the host path is your
+                    audiobooks folder and the access mode is Read/Write.</p>
+                  <p><strong>Docker Compose:</strong> add this under <code>volumes</code>, then
+                    recreate the container:<br>
+                    <code>- /path/to/audiobooks:<span data-books-path>/audiobooks</span>:rw</code></p>
+                  <p>The container path must match the one Chaptarr uses. Censoring needs
+                    write access. Read-only is enough to scan.</p>
+                </details>
+              </div>
+              <div class="service">
+                <div class="fields two"><div class="field"><label for="f-books-days">Keep original files</label>
+                  <select id="f-books-days" name="audiobook_backup_days">
+                    <option value="7">For 7 days</option>
+                    <option value="30">For 30 days</option>
+                    <option value="90">For 90 days</option>
+                    <option value="365">For a year</option>
+                    <option value="-1">Forever</option>
+                    <option value="0">Do not keep them</option>
+                  </select>
+                  <p class="error-text" data-error-for="audiobook_backup_days"></p></div></div>
+              <details class="explain" id="books-originals">
+                <summary>Where do the originals go?</summary>
+                <p>The censored file takes the original's place in your library,
+                  under the same name. The original moves to
+                  <code>/config/audiobook-backups</code>, in Cens-arr's own
+                  settings folder, where Plex, Audiobookshelf and Chaptarr do not
+                  look.</p>
+                <p>Folders and files there are named with long codes, not titles.
+                  To get a book back, open <a href="#/audiobooks">Audiobooks</a>
+                  and choose <strong>Restore original</strong>.</p>
+                <p>The days count from when that book was censored. After that its
+                  original is deleted for good, so it can no longer be restored, or
+                  censored again with different words. Changing this setting also
+                  applies to originals already kept.</p>
+                <p><strong>Why not keep both in the same folder?</strong>
+                  Audiobookshelf treats every audio file in a folder as one book, so
+                  it would play the censored copy and then the original. Plex groups
+                  by the title inside the file, which both copies share, so it can
+                  show them as one album with everything listed twice.</p>
+              </details>
+              </div>
+              <div class="field"><label class="switch">
+                <input type="checkbox" name="audiobook_auto" role="switch">
+                <span class="track" aria-hidden="true"></span>
+                <span>Censor every audiobook automatically</span></label>
+                <p class="hint">Leave this off until you have tried one book. It covers
+                  the books you already have and new ones.</p></div>
+              <details class="plain" id="books-more">
+                <summary>More options</summary>
+                <div class="fields two">
+                  <div class="field"><label for="f-books-discovery">Where the list of books comes from</label>
+                    <select id="f-books-discovery" name="audiobook_discovery">
+                      <option value="chaptarr">Chaptarr (files it manages)</option>
+                      <option value="folders">The audiobook folder (every supported file)</option>
+                    </select>
+                    <p class="error-text" data-error-for="audiobook_discovery"></p></div>
+                </div>
+              </details>
+              <div class="test-row"><button type="button" class="btn secondary sm" id="books-test">Check everything</button>
+                <span class="test-result" id="books-result" role="status"></span></div>
+              </div>
+            </section>
+
             <!-- --------------------------------------------------- advanced -->
             <section class="panel" id="s-advanced" aria-labelledby="s-advanced-h">
               <header class="panel-head">
-                <h2 id="s-advanced-h"><span class="step">7</span>Advanced</h2>
+                <h2 id="s-advanced-h"><span class="step">8</span>Advanced</h2>
                 <p class="muted">Rarely worth changing.</p>
               </header>
               <div class="fields three">
@@ -744,7 +908,7 @@
           <!-- ------------------------------------------------------ security -->
           <section class="panel" id="s-security" aria-labelledby="s-security-h" hidden>
             <header class="panel-head">
-              <h2 id="s-security-h"><span class="step">8</span>Who can use this</h2>
+              <h2 id="s-security-h"><span class="step">9</span>Who can use this</h2>
             </header>
             <div id="security"></div>
           </section>
@@ -783,9 +947,22 @@
   </form>
 </dialog>
 
+<!-- Picking a folder this container can see. -->
+<dialog id="folders" class="modal" aria-labelledby="folders-title">
+  <h2 id="folders-title">Choose the audiobook folder</h2>
+  <p class="folder-path" id="folders-path" role="status"></p>
+  <p class="error-text" id="folders-error"></p>
+  <ul class="folder-list pick" id="folders-list"></ul>
+  <div class="modal-actions">
+    <button type="button" class="btn ghost" id="folders-cancel">Cancel</button>
+    <button type="button" class="btn" id="folders-use">Use this folder</button>
+  </div>
+</dialog>
+
 <!-- The overflow of the phone's bottom bar. -->
 <dialog id="more-sheet" class="menu-sheet" aria-label="More">
   <ul>
+    <li><a href="#/audiobooks" data-nav="audiobooks"><svg class="i"><use href="#i-queue"/></svg>Audiobooks</a></li>
     <li><a href="#/upcoming" data-nav="upcoming" id="more-upcoming"><svg class="i"><use href="#i-calendar"/></svg>Upcoming</a></li>
     <li><a href="#/cleaned" data-nav="cleaned"><svg class="i"><use href="#i-done"/></svg>Censored<span class="count subtle" id="more-cleaned-count"></span></a></li>
     <li><a href="#/settings" data-nav="settings"><svg class="i"><use href="#i-settings"/></svg>Settings<span class="dot" id="more-settings-dot" hidden></span></a></li>
@@ -796,6 +973,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 
-<script src="/static/app.js?v=11"></script>
+<script src="/static/app.js?v=24"></script>
 </body>
 </html>

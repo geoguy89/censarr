@@ -170,7 +170,7 @@ const state = {
   settings: null, setup: null, home: null, shows: null, movies: null,
   calendar: null, jobs: null, history: null,
   libSource: 'sonarr', view: null,
-  picked: new Set(), lastPicked: null, queueIds: [],
+  picked: new Set(), lastPicked: null, queueIds: [], queueShown: [], queueSearch: '', queuePages: {},
   sheet: null, labels: {},
 };
 
@@ -318,7 +318,7 @@ function posterCard(item, kind, index) {
    Routing
    ====================================================================== */
 
-const VIEWS = ['home', 'shows', 'movies', 'upcoming', 'queue', 'cleaned', 'settings'];
+const VIEWS = ['home', 'shows', 'movies', 'audiobooks', 'upcoming', 'queue', 'cleaned', 'settings'];
 let settingsDirty = false;
 let restoringHash = false;
 let firstRoute = true;
@@ -367,6 +367,7 @@ async function route() {
   if (view === 'home') loadHome();
   if (view === 'shows' && !state.shows) loadShows();
   if (view === 'movies' && !state.movies) loadMovies();
+  if (view === 'audiobooks') refreshBooks();
   if (view === 'upcoming') loadCalendar();
   if (view === 'queue') renderQueue();
   if (view === 'cleaned') loadCleaned();
@@ -518,6 +519,7 @@ async function poll() {
   renderSideStatus();
   if (state.view === 'queue') renderQueue();
   if (state.view === 'home') renderHomeNow();
+  if (state.view === 'audiobooks') followBookJobs(data.items);
 }
 
 function runningJob() {
@@ -1325,17 +1327,20 @@ function renderJob() {
   $('#sheet-sub').textContent = job.subtitle || '';
   const busy = ['queued', 'running'].includes(job.status);
   $('#sheet-actions').innerHTML = `${badge(job.status)}
-    ${!busy && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn sm" data-action="job-again">Censor again</button>` : ''}
+    ${!busy && (job.kind === 'audiobook' ? !!job.audiobook_revision && job.status === 'done' : (job.action || 'clean') === 'clean') ? `<button type="button" class="btn sm" data-action="job-again">Censor again</button>` : ''}
     ${['failed', 'cancelled'].includes(job.status) ? `<button type="button" class="btn secondary sm" data-action="retry" data-id="${job.id}">Retry</button>` : ''}
     ${busy ? `<button type="button" class="btn ghost sm" data-action="cancel-job" data-id="${job.id}">Cancel</button>` : ''}
-    ${job.status === 'done' && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn ghost sm" data-action="job-remove">Remove the censored track</button>` : ''}`;
+    ${job.kind !== 'audiobook' && job.status === 'done' && (job.action || 'clean') === 'clean' ? `<button type="button" class="btn ghost sm" data-action="job-remove">Remove the censored track</button>` : ''}`;
 
+  const heard = ['done', 'skipped'].includes(job.status)
+    && (job.kind !== 'audiobook' || (!!job.audiobook_revision && job.action !== 'restore'));
   const left = detections.filter((d) => !d.muted);
   const message = job.status === 'failed'
     ? `<div class="alert error" role="alert">${icon('alert')}<div class="grow"><strong>This job failed</strong>${esc(job.message)}</div></div>`
     : (job.message ? `<p class="muted">${esc(job.message)}</p>` : '');
+  const scanOnly = job.kind === 'audiobook' && job.action === 'scan';
   const meta = `<div class="job-meta">
-    <div><b>${job.muted || 0}</b><span>muted</span></div>
+    <div><b>${job.muted || 0}</b><span>${scanOnly ? 'matched (not muted)' : 'muted'}</span></div>
     ${left.length ? `<div><b>${left.length}</b><span>found but left in</span></div>` : ''}
     ${job.added_bytes ? `<div><b>${size(job.added_bytes)}</b><span>censored track</span></div>` : ''}
     ${job.duration ? `<div><b>${stamp(job.duration)}</b><span>long</span></div>` : ''}
@@ -1400,7 +1405,7 @@ function renderJob() {
         : '';
     return `<div class="detection${d.fixed || d.override ? ' fixed' : ''}${check ? ' check' : ''}">
       <span class="at">${stamp(d.start)}</span>
-      <div><div class="word">${esc(d.text)} ${d.muted ? '<span class="badge done">Muted</span>' : '<span class="badge">Left in</span>'}${
+      <div><div class="word">${esc(d.text)} ${d.muted ? `<span class="badge done">${scanOnly ? 'Would mute' : 'Muted'}</span>` : '<span class="badge">Left in</span>'}${
           check ? ' <span class="badge queued">Worth a listen</span>' : ''}</div>
         <div class="reason">${esc([categoryName(d.category), d.reason].filter(Boolean).join(' · '))}</div>
         ${evidence.length ? `<div class="reason">${evidence.join(' · ')}</div>` : ''}
@@ -1416,13 +1421,15 @@ function renderJob() {
   const review = toCheck ? `<div class="alert warn">${icon('alert')}<div class="grow">
       <strong>${plural(toCheck, 'word')} worth a listen</strong>
       Whisper was unsure of ${toCheck === 1 ? 'it' : 'them'}, or the subtitles say something else there.
-      ${toCheck === 1 ? 'It is' : 'They are'} still muted. If one is wrong, choose <strong>That was wrong → Leave this one in</strong>, then censor again once you have been through them.</div></div>` : '';
+      ${scanOnly ? 'The scan did not change the audio.' : (toCheck === 1 ? 'It is still muted.' : 'They are still muted.')} If one is wrong, choose <strong>That was wrong → Leave this one in</strong>, then censor again once you have been through them.</div></div>` : '';
   $('#sheet-body').innerHTML = `${message}${banner}${review}${meta}
     <h3 style="font-size:1rem">What was found</h3>
     <p class="muted small">Every word matched, where it was, and why. If one is wrong, say so: for that moment only, or for the word from now on.</p>
     ${detections.length ? `<div class="detections">${rows}</div>`
-      : empty({ icon: 'check', title: job.status === 'failed' ? 'Nothing recorded' : 'Nothing found',
-        text: job.status === 'failed' ? 'The job stopped before listening finished.' : 'No listed word was heard in this file.' })}`;
+      : empty({ icon: 'check', title: heard ? 'Nothing found' : 'Nothing recorded',
+        text: heard ? 'No listed word was heard in this file.'
+          : busy ? 'This job has not finished listening yet.'
+            : ['done', 'skipped'].includes(job.status) ? 'This job did not need to listen to the file.' : 'The job stopped before listening finished.' })}`;
 }
 
 /* A decision for one moment that this job did not follow yet. */
@@ -1478,6 +1485,9 @@ ACTIONS.correct = async (el) => {
 
 ACTIONS['job-again'] = async () => {
   const job = state.sheet.job;
+  if (job.kind === 'audiobook') {
+    if (await requeueBook(job)) closeSheet(); return;
+  }
   await queue([{ kind: job.kind, title: job.title, subtitle: job.subtitle, path: job.path,
     source: job.source, source_id: job.source_id, force: true }]);
   closeSheet();
@@ -1599,6 +1609,32 @@ $('#calendar-filter').addEventListener('change', renderCalendar);
    Queue
    ====================================================================== */
 
+const QUEUE_PAGE = 50;
+
+/* Every word typed has to be somewhere in the job, in any order. */
+function queueMatches(job, words) {
+  const text = [job.title, job.subtitle, job.kind === 'audiobook' ? 'audiobook' : '', job.path, job.message]
+    .join(' ').toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+/* One page of a list, and the buttons to reach the others. */
+function queuePage(name, jobs) {
+  const pages = Math.max(1, Math.ceil(jobs.length / QUEUE_PAGE));
+  const page = Math.min(state.queuePages[name] || 0, pages - 1);
+  state.queuePages[name] = page;
+  const start = page * QUEUE_PAGE;
+  const go = (to, label, off, key) => `<button type="button" class="btn secondary sm" data-action="queue-page"
+    data-list="${name}" data-page="${to}" data-key="${name}-${key}" ${off ? 'disabled' : ''}>${label}</button>`;
+  return {
+    rows: jobs.slice(start, start + QUEUE_PAGE),
+    pager: pages === 1 ? '' : `<nav class="pager" aria-label="Pages of ${name} jobs">
+      ${go(0, 'First', page === 0, 'first')}${go(page - 1, 'Previous', page === 0, 'prev')}
+      <span>${start + 1}–${Math.min(start + QUEUE_PAGE, jobs.length)} of ${jobs.length}</span>
+      ${go(page + 1, 'Next', page === pages - 1, 'next')}${go(pages - 1, 'Last', page === pages - 1, 'last')}</nav>`,
+  };
+}
+
 function renderQueue() {
   const data = state.jobs;
   if (!data) {
@@ -1613,7 +1649,8 @@ function renderQueue() {
   state.picked = new Set([...state.picked].filter((id) => state.queueIds.includes(id)));
 
   morph($('#queue-now'), nowCard({ withCancel: true }));
-  $('#clear-queue').hidden = !queued.length;
+  // It empties the whole queue, so not while a search shows part of it.
+  $('#clear-queue').hidden = !queued.length || !!state.queueSearch.trim();
   const ago = data.last_check ? Math.max(0, Math.round((Date.now() / 1000 - data.last_check) / 60)) : null;
   const watching = [
     data.monitors ? `${plural(data.monitors, 'show')} censoring new episodes` : '',
@@ -1628,7 +1665,17 @@ function renderQueue() {
     : '';
   renderSelection();
 
-  const queuedRow = (j, i) => {
+  const words = state.queueSearch.toLowerCase().split(/\s+/).filter(Boolean);
+  const matching = (jobs) => (words.length ? jobs.filter((j) => queueMatches(j, words)) : jobs);
+  const shown = { waiting: matching(queued), failed: matching(failed), cancelled: matching(cancelled) };
+  state.queueShown = shown.waiting.map((j) => j.id);
+  // The total stays in the heading, so a search never looks like the whole queue.
+  const count = (some, all) => (words.length ? `${some.length} of ${all.length}` : all.length);
+  // A job keeps its real place in line whatever is being searched for.
+  const place = new Map(queued.map((j, i) => [j.id, i]));
+
+  const queuedRow = (j) => {
+    const i = place.get(j.id);
     const picked = state.picked.has(j.id);
     const name = `${j.title} ${j.subtitle || ''}`.trim();
     return `<div class="row${picked ? ' picked' : ''}">
@@ -1639,7 +1686,7 @@ function renderQueue() {
           data-key="show-${j.id}" title="Select every queued episode of this show">${esc(j.title)}</button>
           <span class="muted">${esc(j.subtitle || '')}</span></div>
         <div class="sub">${i === 0 && !runningJob() ? 'Next up' : `#${i + 1} in line`}${
-          j.action === 'remove' ? ' · removing the censored track'
+          j.kind === 'audiobook' ? ' · '+({scan:'read-only scan',clean:'censor audiobook',recensor:'re-censor audiobook',restore:'restore original'}[j.action] || 'audiobook') : j.action === 'remove' ? ' · removing the censored track'
             : j.action === 'reorder' ? ' · updating audio priority' : ''}${j.force ? ' · censoring again' : ''}${
           j.message && j.message !== 'retrying' ? ` · ${esc(j.message)}` : ''}</div>
       </div>
@@ -1667,19 +1714,29 @@ function renderQueue() {
   };
 
   let html = '';
-  if (queued.length) {
-    html += `<div class="group-head"><h2>Up next · ${queued.length}</h2></div><div class="rows">${queued.map(queuedRow).join('')}</div>`;
+  if (shown.waiting.length) {
+    const { rows, pager } = queuePage('waiting', shown.waiting);
+    html += `<div class="group-head"><h2>Up next · ${count(shown.waiting, queued)}</h2>
+      ${words.length ? `<button type="button" class="btn ghost sm" data-action="pick-found" data-key="pick-found">Select all ${shown.waiting.length}</button>` : ''}</div>
+      ${pager}<div class="rows">${rows.map(queuedRow).join('')}</div>${pager.replaceAll('data-key="', 'data-key="end-')}`;
   }
-  if (failed.length) {
-    html += `<div class="group-head"><h2>Failed · ${failed.length}</h2>
-      <button type="button" class="btn secondary sm" data-action="retry-all" data-key="retry-all">Retry all</button>
-      <button type="button" class="btn ghost sm" data-action="purge" data-what="failed" data-key="purge-failed">Clear</button></div>
-      <div class="rows">${failed.map(endedRow).join('')}</div>`;
+  // These act on every failed or cancelled job, so not beside a filtered list.
+  if (shown.failed.length) {
+    const { rows, pager } = queuePage('failed', shown.failed);
+    html += `<div class="group-head"><h2>Failed · ${count(shown.failed, failed)}</h2>
+      ${words.length ? '' : `<button type="button" class="btn secondary sm" data-action="retry-all" data-key="retry-all">Retry all</button>
+      <button type="button" class="btn ghost sm" data-action="purge" data-what="failed" data-key="purge-failed">Clear</button>`}</div>
+      <div class="rows">${rows.map(endedRow).join('')}</div>${pager}`;
   }
-  if (cancelled.length) {
-    html += `<div class="group-head"><h2>Cancelled · ${cancelled.length}</h2>
-      <button type="button" class="btn ghost sm" data-action="purge" data-what="cancelled" data-key="purge-cancelled">Clear</button></div>
-      <div class="rows">${cancelled.map(endedRow).join('')}</div>`;
+  if (shown.cancelled.length) {
+    const { rows, pager } = queuePage('cancelled', shown.cancelled);
+    html += `<div class="group-head"><h2>Cancelled · ${count(shown.cancelled, cancelled)}</h2>
+      ${words.length ? '' : '<button type="button" class="btn ghost sm" data-action="purge" data-what="cancelled" data-key="purge-cancelled">Clear</button>'}</div>
+      <div class="rows">${rows.map(endedRow).join('')}</div>${pager}`;
+  }
+  if (!html && words.length && queued.length + failed.length + cancelled.length) {
+    html = empty({ icon: 'search', title: 'No matches',
+      text: `None of the ${plural(queued.length + failed.length + cancelled.length, 'job')} here match “${esc(state.queueSearch.trim())}”.` });
   }
   if (!html && !runningJob()) {
     html = empty({ icon: 'queue', title: 'Nothing waiting',
@@ -1695,14 +1752,36 @@ function renderSelection() {
   $('#selection-count').textContent = n ? `${n} selected of ${state.queueIds.length}` : '';
 }
 
+$('#queue-search').addEventListener('input', (event) => {
+  state.queueSearch = event.target.value;
+  state.queuePages = {};
+  renderQueue();
+});
+ACTIONS['queue-page'] = (el) => {
+  const { list, page, key } = el.dataset;
+  state.queuePages[list] = Number(page);
+  renderQueue();
+  // The new page starts at its top, wherever the button was.
+  const head = $(`#job-list [data-list="${list}"]`)?.closest('.pager');
+  if (list === 'waiting') head?.scrollIntoView({ block: 'nearest' });
+  // At either end the button pressed is off, and focus would be lost with it.
+  const again = $(`#job-list [data-key="${key}"]`);
+  if (again?.disabled) $$(`#job-list [data-list="${list}"]:not([disabled])`)[0]?.focus({ preventScroll: true });
+};
+ACTIONS['pick-found'] = () => {
+  const allOn = state.queueShown.every((id) => state.picked.has(id));
+  state.queueShown.forEach((id) => (allOn ? state.picked.delete(id) : state.picked.add(id)));
+  renderQueue();
+};
+
 ACTIONS.pick = (el, event) => {
   const id = Number(el.dataset.id);
   if (event.shiftKey && state.lastPicked !== null) {
-    const from = state.queueIds.indexOf(state.lastPicked);
-    const to = state.queueIds.indexOf(id);
+    const from = state.queueShown.indexOf(state.lastPicked);
+    const to = state.queueShown.indexOf(id);
     if (from !== -1 && to !== -1) {
       const [lo, hi] = from < to ? [from, to] : [to, from];
-      state.queueIds.slice(lo, hi + 1).forEach((x) => state.picked.add(x));
+      state.queueShown.slice(lo, hi + 1).forEach((x) => state.picked.add(x));
     }
   } else if (el.checked) state.picked.add(id);
   else state.picked.delete(id);
@@ -1722,6 +1801,7 @@ ACTIONS.move = async (el) => {
 ACTIONS['cancel-job'] = async (el) => {
   await api(`/api/jobs/${el.dataset.id}`, { method: 'DELETE' });
   toast('Cancelled');
+  if (state.view === 'audiobooks') bookStale = true;
   await poll();
   if (state.sheet?.kind === 'job') openJob(state.sheet.id);
 };
@@ -1964,6 +2044,11 @@ function collect() {
     judge_url: F('judge_url').value.trim(), judge_model: F('judge_model').value.trim(),
     judge_threads: Number(F('judge_threads').value),
     media_server: radio('media_server') || 'none',
+    chaptarr: { url: F('chaptarr.url').value.trim(), api_key: F('chaptarr.api_key').value.trim(), enabled: F('chaptarr.enabled').checked },
+    audiobook_discovery: F('audiobook_discovery').value,
+    audiobook_roots: F('audiobook_roots').value.split('\n').map((line) => line.trim()).filter(Boolean),
+    audiobook_auto: F('audiobook_auto').checked,
+    audiobook_backup_days: F('audiobook_backup_days').value,
     hold_policy: F('hold_policy').value,
     bitrate_surround: F('bitrate_surround').value.trim(), bitrate_stereo: F('bitrate_stereo').value.trim(),
     ffmpeg_threads: F('ffmpeg_threads').value, compute_type: F('compute_type').value,
@@ -1987,6 +2072,11 @@ form.addEventListener('change', (e) => {
   if (e.target.name === 'media_server') { renderMediaServer(); mediaNow(); }
   if (e.target.name === 'asr_backend') renderAsrBackend();
   if (e.target.name === 'device') renderHardwareNote();
+  if (e.target.name === 'audiobook_discovery') renderAudiobookSource();
+  if (e.target.name === 'chaptarr.enabled') {
+    renderAudiobookSource();
+    if (e.target.checked && !F('chaptarr.url').value && F('audiobook_discovery').value === 'chaptarr') connectChaptarr();
+  }
   if (e.target.name === 'censored_audio_priority') renderAudioPriority();
   if (e.target.getAttribute('aria-invalid')) clearError(e.target.name);
   markDirty();
@@ -2050,6 +2140,12 @@ function fillSettings(s) {
   set('judge_keep_alive', s.judge_keep_alive);
   F('keep_backup').checked = !!s.keep_backup;
   F('subtitle_track').checked = s.subtitle_track !== false;
+  F('chaptarr.enabled').checked = !!s.chaptarr.enabled;
+  set('chaptarr.url', s.chaptarr.url); set('chaptarr.api_key', s.chaptarr.api_key);
+  set('audiobook_discovery', s.audiobook_discovery || 'chaptarr');
+  set('audiobook_roots', s.audiobook_roots.join('\n'));
+  setBackupDays(s.audiobook_backup_days);
+  F('audiobook_auto').checked = !!s.audiobook_auto;
 
   $('#categories').innerHTML = '<legend class="sr-only">Word lists</legend>' + s.available_categories.map((c) => `
     <label class="toggle"><span class="grow">${esc(c.label)}<span>${c.count} words and phrases</span></span>
@@ -2065,6 +2161,12 @@ function fillSettings(s) {
   set('hold_policy', s.hold_policy);
   renderAsrBackend();
   renderAudioPriority();
+  renderAudiobookSource();
+  $('#books-result').textContent = '';
+  $('#books-connect-result').textContent = '';
+  $('#books-manual').open = false;
+  showMissingMount();
+  $('#books-more').open = s.audiobook_discovery === 'folders';
   clearErrors();
   form._filled = true;
   snapshot = JSON.stringify(collect());
@@ -2158,6 +2260,151 @@ function renderAsrBackend() {
   $('#asr-builtin').hidden = remote;
 }
 
+function renderAudiobookSource() {
+  const folders = F('audiobook_discovery').value === 'folders';
+  $('#books-body').hidden = !F('chaptarr.enabled').checked;
+  $('#books-connection').hidden = folders;
+  const set = F('chaptarr.url').value && F('chaptarr.api_key').value;
+  $('#books-connect span').textContent = set ? 'Check Chaptarr' : 'Find Chaptarr';
+  renderBookFolders();
+}
+
+const bookFolders = () => F('audiobook_roots').value.split('\n').map((line) => line.trim()).filter(Boolean);
+
+function setBookFolders(paths) {
+  F('audiobook_roots').value = [...new Set(paths)].join('\n');
+  renderBookFolders();
+  markDirty();
+}
+
+function renderBookFolders() {
+  const chosen = bookFolders();
+  $('#books-folders').innerHTML = chosen.map((path) => `
+    <li><svg class="i"><use href="#i-folder"/></svg><span>${esc(path)}</span>
+      <button type="button" class="icon-btn" data-drop-folder="${esc(path)}" aria-label="Remove ${esc(path)}"><svg class="i"><use href="#i-x"/></svg></button></li>`).join('');
+  $('#books-add').textContent = chosen.length ? 'Add another folder' : 'Choose folder';
+}
+$('#books-folders').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-drop-folder]');
+  if (!btn) return;
+  setBookFolders(bookFolders().filter((path) => path !== btn.dataset.dropFolder));
+  $('#books-add').focus();
+});
+
+/* A number of days saved before this was a list still has to show. */
+function setBackupDays(days) {
+  const select = F('audiobook_backup_days');
+  const value = String(days ?? 30);
+  if (![...select.options].some((o) => o.value === value)) select.add(new Option(`For ${plural(Number(value), 'day')}`, value));
+  select.value = value;
+}
+
+/* Docker has to share the folder before it can be picked here. */
+function showMissingMount(paths = []) {
+  const line = $('#books-mount-missing');
+  line.hidden = !paths.length;
+  line.textContent = paths.length
+    ? `Chaptarr keeps its audiobooks in ${paths.join(' and ')}, which this container cannot see yet.` : '';
+  $$('[data-books-path]').forEach((el) => { el.textContent = paths[0] || '/audiobooks'; });
+  $('#books-mount').open = paths.length > 0;
+}
+
+/* The server finds Chaptarr and saves its key; the page only hears where. */
+async function connectChaptarr() {
+  const btn = $('#books-connect');
+  const result = $('#books-connect-result');
+  const typedKey = F('chaptarr.api_key').value.trim();
+  setBusy(btn, true);
+  result.className = 'test-result'; result.textContent = 'Looking for Chaptarr…';
+  try {
+    if (F('chaptarr.url').value.trim() && typedKey && !/^\*+$/.test(typedKey)) {
+      const p = collect();
+      const data = await api('/api/audiobooks/check', { method: 'POST', body: {
+        roots: [], discovery: 'chaptarr', url: p.chaptarr.url, api_key: p.chaptarr.api_key, connection_only: true } });
+      showResult(result, !!data.chaptarr, data.chaptarr ? `Connected to Chaptarr ${data.chaptarr.version}. Save to keep it.` : data.api_error);
+      return;
+    }
+    const data = await api('/api/audiobooks/connect', { method: 'POST', body: { url: F('chaptarr.url').value.trim() } });
+    if (!data.connected) {
+      $('#books-manual').open = true;
+      if (data.found) F('chaptarr.url').value = data.url;
+      showResult(result, false, data.found
+        ? 'Found Chaptarr, but it asks for a login. Paste its API key below.'
+        : 'Could not find Chaptarr. Enter its address below, then try again.');
+      F(data.found ? 'chaptarr.api_key' : 'chaptarr.url').focus();
+      markDirty();
+      return;
+    }
+    // Already saved, so it is not an unsaved change here.
+    const kept = '********';
+    F('chaptarr.url').value = data.url; F('chaptarr.api_key').value = kept;
+    const loaded = JSON.parse(snapshot);
+    loaded.chaptarr.url = data.url; loaded.chaptarr.api_key = kept;
+    snapshot = JSON.stringify(loaded);
+    if (!bookFolders().length) setBookFolders(data.folders);
+    showMissingMount(data.missing);
+    renderAudiobookSource();
+    markDirty();
+    showResult(result, true, `Connected to Chaptarr ${data.version} at ${data.url}`);
+  } catch (err) { showResult(result, false, err.message); }
+  finally { setBusy(btn, false); }
+}
+$('#books-connect').addEventListener('click', connectChaptarr);
+
+let folderAt = '';
+async function openFolder(path) {
+  const list = $('#folders-list');
+  $('#folders-error').textContent = '';
+  try {
+    const data = await api(`/api/audiobooks/folders?path=${encodeURIComponent(path)}`);
+    folderAt = data.path;
+    $('#folders-path').textContent = data.path || 'Folders mounted into Cens-arr';
+    $('#folders-use').disabled = !data.path;
+    const row = (to, icon, label) => `<li><button type="button" data-folder="${esc(to)}"><svg class="i"><use href="#${icon}"/></svg>${esc(label)}</button></li>`;
+    list.innerHTML = (data.parent === null ? '' : row(data.parent, 'i-up', 'Up one level'))
+      + data.folders.map((f) => row(f.path, 'i-folder', f.name)).join('');
+    if (!data.folders.length) list.innerHTML += `<li class="muted">${data.path ? 'No folders in here' : 'No folders are shared with this container yet'}</li>`;
+    list.scrollTop = 0;
+    list.querySelector('button')?.focus();
+  } catch (err) { $('#folders-error').textContent = err.message; }
+}
+$('#books-add').addEventListener('click', () => {
+  $('#folders-list').innerHTML = '';
+  $('#folders-use').disabled = true;
+  $('#folders').showModal();
+  openFolder('');
+});
+$('#folders-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-folder]');
+  if (btn) openFolder(btn.dataset.folder);
+});
+$('#folders-cancel').addEventListener('click', () => $('#folders').close());
+$('#folders-use').addEventListener('click', () => {
+  // A folder already covers the ones inside it.
+  const inside = (path, root) => path === root || path.startsWith(`${root}/`);
+  const others = bookFolders().filter((path) => !inside(path, folderAt));
+  if (!others.some((root) => inside(folderAt, root))) others.push(folderAt);
+  setBookFolders(others);
+  $('#folders').close();
+});
+
+/* Two audiobook choices reach files nobody picked, so saving asks first. */
+async function confirmAudiobookPolicy(next, saved) {
+  const auto = next.chaptarr.enabled && next.audiobook_auto
+    && !(saved?.chaptarr.enabled && saved.audiobook_auto);
+  const typed = String(next.audiobook_backup_days ?? '').trim();
+  const kept = (days) => (days < 0 ? Infinity : days);
+  const days = kept(Number(typed));
+  const shorter = typed !== '' && days < kept(saved?.audiobook_backup_days ?? 30);
+  if (!auto && !shorter) return true;
+  return await ask('Save these audiobook settings?', [
+    auto ? 'Every audiobook in your folders will be censored automatically, including the ones you already have.' : '',
+    !shorter ? '' : days === 0
+      ? 'All original files kept so far will be deleted, and later ones as soon as each censored file is checked. Those books cannot be restored.'
+      : `Original files kept for more than ${plural(days, 'day')} will be deleted within the hour. Those books cannot be restored.`,
+  ].filter(Boolean).join(' '), [{ label: 'Save', value: 'yes', primary: true }], { danger: true }) === 'yes';
+}
+
 function renderAudioPriority() {
   const wrap = $('#priority-apply-wrap');
   if (!wrap) return;
@@ -2242,6 +2489,9 @@ function showErrors(errors) {
   });
   // Hidden sections cannot take focus: show the one the error is in.
   if (errors.asr_url) { $$('input[name="asr_backend"]').forEach((r) => { r.checked = r.value === 'remote'; }); renderAsrBackend(); }
+  if (errors['chaptarr.url'] || errors['chaptarr.api_key']) { $('#books-connection').hidden = false; $('#books-manual').open = true; }
+  if (Object.keys(errors).some((k) => k.startsWith('audiobook_') || k.startsWith('chaptarr.'))) $('#books-body').hidden = false;
+  if (errors.audiobook_discovery) $('#books-more').open = true;
   if (first) {
     first.scrollIntoView({ block: 'center' });
     if (first.focus) first.focus({ preventScroll: true });
@@ -2250,10 +2500,18 @@ function showErrors(errors) {
 
 async function saveSettings() {
   const btn = $('#settings-save');
+  const payload = collect();
+  if (!(await confirmAudiobookPolicy(payload, state.settings))) return false;
+  // Automatic censoring replaces files. A page left open since before these
+  // were changed elsewhere must not put its old values back.
+  const loaded = JSON.parse(snapshot);
+  ['chaptarr', 'audiobook_discovery', 'audiobook_roots', 'audiobook_auto', 'audiobook_backup_days']
+    .filter((key) => JSON.stringify(payload[key]) === JSON.stringify(loaded[key]))
+    .forEach((key) => { delete payload[key]; });
   setBusy(btn, true);
   const before = state.settings?.library_source;
   try {
-    await api('/api/settings', { method: 'PUT', body: collect() });
+    await api('/api/settings', { method: 'PUT', body: payload });
   } catch (err) {
     setBusy(btn, false);
     if (err.errors) {
@@ -2282,6 +2540,27 @@ function discardSettings() {
   if (state.settings) fillSettings(state.settings);
 }
 $('#settings-discard').addEventListener('click', discardSettings);
+
+$('#books-test').addEventListener('click', async () => {
+  const p = collect();
+  const btn = $('#books-test');
+  const result = $('#books-result');
+  setBusy(btn, true);
+  result.className = 'test-result'; result.textContent = 'Checking…';
+  try {
+    const data = await api('/api/audiobooks/check', { method: 'POST', body: {
+      roots: p.audiobook_roots, discovery: p.audiobook_discovery, url: p.chaptarr.url, api_key: p.chaptarr.api_key } });
+    showResult(result, data.ok, [
+      data.chaptarr ? `Connected to ${data.chaptarr.app} ${data.chaptarr.version}` : '',
+      data.api_error || '',
+      data.ok ? (data.write_ready ? 'Ready to scan and censor' : 'Ready to scan. Censoring needs a folder Cens-arr can write to.') : '',
+      ...(data.chaptarr_roots || []).map((r) => `Chaptarr's folder: ${r.path}`),
+      data.roots.some((r) => !r.readable) ? 'See “Folder not in the list?” above for adding it to the container.' : '',
+      ...data.roots.map((r) => `${r.path}: ${!r.readable ? 'missing or unreadable' : r.writable ? 'can read and write' : 'read-only'}`),
+    ].filter(Boolean).join('\n'));
+  } catch (err) { showResult(result, false, err.message); }
+  finally { setBusy(btn, false); }
+});
 
 /* Which section is on screen, for the index. */
 if ('IntersectionObserver' in window) {
@@ -2686,3 +2965,396 @@ async function boot({ signedIn = false } = {}) {
 }
 
 boot();
+
+/* Audiobooks: grouped catalog, explicit snapshot selections and shared queue. */
+let bookItems = [];
+let bookInfo = {};            // by Chaptarr book id: author, series, narrators…
+const bookOverviews = {};
+let bookVersion = '';
+const BOOK_PAGE = 60;
+let bookLimit = BOOK_PAGE;
+let bookView = 'covers';
+try { if (localStorage.getItem('censarr.book_view') === 'list') bookView = 'list'; } catch (e) { /* private window */ }
+let bookReady = false;
+let bookLoading = false;
+let bookSubmitting = false;
+let bookRequest = 0;
+const bookExpanded = new Set();
+// A finished job changes a file's state, so the list is read again - quietly,
+// and not more often than this, because Chaptarr can be slow to answer.
+const BOOK_SYNC_MS = 10000;
+let bookActiveJobs = new Set();
+let bookStale = false;
+let bookSyncing = false;
+let bookSyncedAt = 0;
+const bookLabels = { unscanned:'Unscanned', scanned:'Scanned', censored:'Censored',
+  restored:'Restored', changed:'File changed', missing:'File unavailable',
+  'review required':'Review required', 'recovery required':'Recovery required' };
+
+function bookControls() {
+  const locked = bookLoading || bookSubmitting || !bookReady;
+  $('#book-refresh').disabled = bookLoading || bookSubmitting;
+  $('#book-scan-all').disabled = locked || !bookItems.some(b => b.actions.includes('scan'));
+  $('#book-clean-all').disabled = locked || !bookItems.some(b => b.actions.includes('clean'));
+  for (const button of $$('#book-list [data-book-action], .book-panel [data-book-action]')) button.disabled = locked;
+}
+const bookSteps = { chaptarr:'Asking Chaptarr about your authors', files:'Checking the files on disk',
+  checking:'Reading files that look changed',
+  details:'Getting titles and details' };
+function showBookProgress(now) {
+  const { step, done = 0, total = 0 } = now?.progress || {};
+  $('#book-progress').hidden = !now?.refreshing;
+  if (!now?.refreshing) return;
+  const pct = total ? Math.round(done / total * 100) : 0;
+  $('#book-progress-text').textContent = bookItems.length ? 'Updating the list in the background' : 'Listing your audiobooks for the first time';
+  if (bookSteps[step]) $('#book-progress-text').textContent += `: ${bookSteps[step].toLowerCase().replace('chaptarr','Chaptarr')}${total ? `, ${done.toLocaleString()} of ${total.toLocaleString()}` : ''}`;
+  const bar = $('#book-progress .progress');
+  bar.setAttribute('aria-valuenow', pct);
+  bar.firstElementChild.style.width = `${pct}%`;
+}
+function takeBooks(data) {
+  bookItems = data.items.map(b => ({...b, actions:b.actions || []}));
+  bookInfo = data.books || {};
+  bookVersion = data.version || '';
+  bookReady = data.enabled && data.listed !== false;
+  $('#book-status').textContent = !data.enabled ? 'Audiobooks are off. Turn them on in Audiobook settings.'
+    : data.error ? `Could not update the list: ${data.error}. This is the list from ${bookTime(data.updated_at)}.`
+    : bookReady && !bookItems.length && !data.refreshing ? 'No supported audiobook files found. Check the audiobook folders in Audiobook settings, and the Docker mounts.' : '';
+  renderBooks();
+}
+const bookTime = (at) => (at ? new Date(at * 1000).toLocaleString([], { dateStyle:'medium', timeStyle:'short' }) : 'earlier');
+/* The last list shows at once; the server builds the next one meanwhile. */
+async function refreshBooks({ fresh = false } = {}) {
+  const request = ++bookRequest;
+  bookLoading = true; bookControls();
+  $('#book-status').textContent = '';
+  if (!bookItems.length) $('#book-list').innerHTML = loading('Loading your audiobooks…', bookView === 'list' ? skeletonRows(6) : skeletonPosters(18));
+  try {
+    const data = await api(fresh ? '/api/audiobooks?refresh=true' : '/api/audiobooks');
+    if (request !== bookRequest) return;
+    takeBooks(data);
+    showBookProgress(data);
+    if (data.refreshing) watchBooks(request);
+  } catch (err) {
+    if (request !== bookRequest) return;
+    bookItems = []; bookReady = false; renderBooks(); showBookProgress(null);
+    $('#book-status').textContent = err.message;
+  } finally {
+    if (request === bookRequest) { bookLoading = false; bookControls(); }
+  }
+}
+async function watchBooks(request) {
+  for (;;) {
+    await new Promise(done => setTimeout(done, 1000));
+    // Leaving the page or asking again ends this one; opening it starts another.
+    if (request !== bookRequest || state.view !== 'audiobooks') return;
+    try {
+      const now = await api('/api/audiobooks/progress');
+      if (request !== bookRequest) return;
+      showBookProgress(now);
+      if (!bookSubmitting && (now.version !== bookVersion || !now.refreshing)) {
+        const data = await api('/api/audiobooks?saved=true');
+        if (request !== bookRequest || bookSubmitting) continue;
+        takeBooks(data);
+        showBookProgress(data);
+        if (!data.refreshing) return;
+      }
+    } catch (err) {
+      if (request !== bookRequest) return;
+      showBookProgress(null);
+      $('#book-status').textContent = `Could not update the list: ${err.message}. Use Refresh library.`;
+      return;
+    }
+  }
+}
+/* Keep the list in step with the queue while it is on screen. */
+function followBookJobs(jobs) {
+  const active = jobs.filter(j => j.kind === 'audiobook' && ['queued','running'].includes(j.status));
+  const ids = new Set(active.map(j => j.id));
+  // A quick job can finish before any poll sees it. A row whose job is gone
+  // says so too: the list holds every open job.
+  const gone = bookItems.some(b =>
+    ['queued','running'].includes(b.job?.status) && !ids.has(b.job.id));
+  if (gone || [...bookActiveJobs].some(id => !ids.has(id))) bookStale = true;
+  bookActiveJobs = ids;
+  const byPath = new Map(active.map(j => [j.path,j]));
+  let changed = false;
+  const next = bookItems.map(b => {
+    const job = byPath.get(b.path);
+    if (!job || (b.job?.id === job.id && b.job.status === job.status)) return b;
+    changed = true;
+    return {...b, job:{id:job.id,status:job.status,muted:job.muted,action:job.action}, actions:[]};
+  });
+  if (changed && bookReady && !bookLoading) { bookItems = next; renderBooks(); }
+  return syncBooks();
+}
+async function syncBooks() {
+  const blocked = () => bookLoading || bookSubmitting || !bookReady;
+  if (!bookStale || bookSyncing || blocked() || Date.now() - bookSyncedAt < BOOK_SYNC_MS) return;
+  const request = bookRequest;
+  bookSyncing = true; bookStale = false;
+  try {
+    // What a job changed is always looked up, so the saved list is enough.
+    const data = await api('/api/audiobooks?saved=true');
+    if (request !== bookRequest) return;      // a full reload overtook this one
+    if (blocked()) { bookStale = true; return; }
+    takeBooks(data);
+  } catch (err) {
+    if (request === bookRequest) $('#book-status').textContent = `Could not update the list: ${err.message}. Use Refresh library.`;
+  } finally { bookSyncing = false; bookSyncedAt = Date.now(); }
+}
+function bookGroups(items) {
+  const groups = new Map();
+  for (const b of items) {
+    const key = b.group || b.id;
+    if (!groups.has(key)) groups.set(key, {key, title:b.title, files:[]});
+    groups.get(key).files.push(b);
+  }
+  const natural = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
+  for (const g of groups.values()) g.files.sort((a,b) => natural.compare(a.name,b.name));
+  const sort = $('#book-sort').value;
+  for (const g of groups.values()) g.info = bookInfo[g.files[0].book_id] || {};
+  // Books without an author or series go last, not first.
+  const by = (g) => (sort === 'author' ? g.info.author : sort === 'series' ? g.info.series : '') || '';
+  return [...groups.values()].sort((a,b) => (!by(a) - !by(b))
+    || natural.compare(by(a),by(b)) || natural.compare(a.title,b.title));
+}
+function filteredBooks() {
+  const text = $('#book-search').value.trim().toLowerCase();
+  const status = $('#book-filter').value;
+  return bookItems.filter(b => {
+    const info = bookInfo[b.book_id] || {};
+    if (text && ![b.title,b.name,b.path,info.author,info.series,...(info.narrators || [])].join(' ').toLowerCase().includes(text)) return false;
+    if (status === 'uncensored') return ['unscanned','scanned','changed','restored'].includes(b.status);
+    if (status === 'censored') return b.status === 'censored';
+    if (status === 'attention') return ['missing','review required','recovery required','changed'].includes(b.status)
+      || ['failed','cancelled'].includes(b.job?.status) || (b.status === 'censored' && !b.can_restore);
+    return true;
+  });
+}
+function bookButton(action, id, label, group=false) {
+  const cls = action === 'clean' || action === 'recensor' ? 'btn sm' : 'btn secondary sm';
+  return `<button type="button" class="${cls}" data-book-action="${action}" ${group ? 'data-book-group' : 'data-book-id'}="${esc(id)}">${esc(label)}</button>`;
+}
+const bookLength = (seconds) => {
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
+/* The cover, and the letter that shows through when there is none. */
+function bookArt(g) {
+  const id = g.files[0].book_id;
+  return `<div class="art"><span class="initial" aria-hidden="true">${esc((g.title || '?').trim()[0] || '?')}</span>${
+    g.info.cover ? `<img loading="lazy" decoding="async" alt="" src="/api/poster?source=chaptarr&id=${encodeURIComponent(id)}&w=400" onerror="this.remove()">` : ''}</div>`;
+}
+function bookFacts(g) {
+  const known = g.files.every(b => b.seconds > 0);
+  const facts = [
+    ['Author', g.info.author], ['Series', g.info.series], ['Narrator', (g.info.narrators || []).join(', ')],
+    ['Released', g.info.released && new Date(`${g.info.released}T12:00`).toLocaleDateString([], { dateStyle:'medium' })],
+    ['Length', known && `about ${bookLength(g.files.reduce((n,b)=>n+b.seconds,0))}`],
+    ['Genres', (g.info.genres || []).join(', ')],
+    ['On disk', [plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0))].filter(Boolean).join(' · ')],
+  ].filter(([,value]) => value);
+  const text = bookOverviews[g.files[0].book_id];
+  return `<div class="book-about">${bookArt(g)}<div class="grow"><dl>${
+    facts.map(([name,value]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${
+    text ? `<div class="book-overview">${text.split('\n').map(p => `<p>${esc(p)}</p>`).join('')}</div>` : ''}</div></div>`;
+}
+function bookFiles(g, which = 'shown') {
+  const any = a => g.files.some(b => b.actions.includes(a));
+  const groupActions = g.files.length > 1
+    ? `<div class="actions">${any('scan') ? bookButton('scan',g.key,`Scan ${which} files`,true) : ''}
+      ${any('clean') ? bookButton('clean',g.key,`Censor ${which} files`,true) : ''}</div>` : '';
+  return `${groupActions}
+    ${g.files.map(b=>`<div class="row"><div class="grow"><div class="title">${esc(b.name)}</div>
+      <div class="sub">${esc([bookLabels[b.status] || b.status,size(b.size),b.job?.status,
+        b.status === 'scanned' ? plural(b.scan_hits,'word')+' found' : '',
+        b.status === 'censored' && !b.can_restore ? 'Original backup unavailable' : '',
+        b.available && b.writable === false ? 'Read-only · scan only' : ''].filter(Boolean).join(' · '))}</div>
+      ${b.error ? `<div class="sub book-problem">${esc(b.error)}</div>` : ''}
+    </div><div class="actions">
+      ${b.actions.includes('scan') ? bookButton('scan',b.id,'Scan') : ''}
+      ${b.actions.includes('clean') ? bookButton('clean',b.id,'Censor') : ''}
+      ${b.actions.includes('recensor') ? bookButton('recensor',b.id,'Re-censor') : ''}
+      ${b.actions.includes('restore') ? bookButton('restore',b.id,'Restore original') : ''}
+      ${b.job ? `<button type="button" class="btn ghost sm" data-book-review="${b.job.id}">Job details</button>` : ''}
+    </div></div>`).join('')}`;
+}
+function bookRow(g) {
+  const counts = [g.info.author, g.info.series, plural(g.files.length,'file'), size(g.files.reduce((n,b)=>n+b.size,0)),
+    `${g.files.filter(b=>b.status==='censored').length} censored`].filter(Boolean);
+  const open = bookExpanded.has(g.key);
+  return `<details class="book-group" data-group="${esc(g.key)}" ${open ? 'open' : ''}>
+    <summary><strong>${esc(g.title)}</strong><span class="sub">${esc(counts.join(' · '))}</span></summary>
+    ${bookFacts(g)}${bookFiles(g)}
+  </details>`;
+}
+function bookCard(g) {
+  const count = (test) => g.files.filter(test).length;
+  const of = (n, word) => (g.files.length > 1 ? `${n}/${g.files.length} ${word}` : word[0].toUpperCase() + word.slice(1));
+  const chips = [['running','running','censoring'],['queued','queued','queued'],['failed','failed','failed']]
+    .map(([status,cls,word]) => [count(b => b.job?.status === status),cls,word]).filter(([n]) => n)
+    .map(([n,cls,word]) => `<span class="badge ${cls}">${esc(of(n, word))}</span>`);
+  const censored = count(b => b.status === 'censored');
+  if (censored) chips.push(`<span class="badge done">${esc(of(censored, 'censored'))}</span>`);
+  if (g.files.every(b => b.status === 'missing')) chips.push('<span class="badge">Unavailable</span>');
+  const label = [g.title, g.info.author, ...chips.map(c => c.replace(/<[^>]+>/g,''))].filter(Boolean).join(', ');
+  return `<article class="poster book">${bookArt(g)}
+    <div class="chips" aria-hidden="true">${chips.join('')}</div>
+    <div class="meta"><button type="button" class="open" data-book-open="${esc(g.key)}" aria-label="${esc(label)}">${esc(g.title)}</button>
+      <div class="year">${esc(g.info.author || plural(g.files.length,'file'))}</div>
+      ${g.info.series ? `<div class="year">${esc(g.info.series)}</div>` : ''}</div></article>`;
+}
+function renderBooks() {
+  const matches = filteredBooks();
+  const groups = bookGroups(matches);
+  const shown = groups.slice(0,bookLimit);
+  const list = $('#book-list');
+  // Redrawing would lose the button in use, and the queue redraws this often.
+  const focused = list.contains?.(document.activeElement) ? document.activeElement.dataset.bookOpen : null;
+  list.innerHTML = (bookView === 'list' ? `<div class="rows">${shown.map(bookRow).join('')}</div>`
+    : `<div class="posters">${shown.map(bookCard).join('')}</div>`);
+  if (!groups.length) list.innerHTML = bookItems.length ? empty({ icon:'search', title:'Nothing matches' }) : '';
+  if (focused) $$('#book-list [data-book-open]').find(b => b.dataset.bookOpen === focused)?.focus({ preventScroll:true });
+  $('#book-count').textContent = bookReady && bookItems.length
+    ? `${plural(groups.length,'book')} · ${plural(matches.length,'file')}${matches.length !== bookItems.length ? ` (of ${bookGroups(bookItems).length} books, ${bookItems.length} files)` : ''}` : '';
+  renderBookSheet();
+  bookControls();
+  watchBookEnd();
+}
+/* The next books are added as the end of the list comes near. They go after
+   the ones there, so nothing already on screen is drawn again. */
+function moreBooks() {
+  const groups = bookGroups(filteredBooks());
+  if (bookLimit >= groups.length) return;
+  const next = groups.slice(bookLimit, bookLimit + BOOK_PAGE);
+  bookLimit += BOOK_PAGE;
+  $('#book-list').firstElementChild.insertAdjacentHTML('beforeend', next.map(bookView === 'list' ? bookRow : bookCard).join(''));
+  bookControls();
+  watchBookEnd();
+}
+const bookEnd = typeof IntersectionObserver === 'undefined' ? null
+  : new IntersectionObserver((entries) => { if (entries.at(-1).isIntersecting) moreBooks(); }, { rootMargin:'1000px' });
+if (!bookEnd) bookLimit = Infinity;
+/* Watched afresh each time: an end that stays in view is not reported twice. */
+function watchBookEnd() {
+  bookEnd?.disconnect();
+  bookEnd?.observe($('#book-list-end'));
+}
+/* A book opened from its cover, in the same side panel as a show. */
+function renderBookSheet() {
+  if (state.sheet?.kind !== 'book') return;
+  const g = bookGroups(bookItems).find(x => x.key === state.sheet.id);
+  if (!g) return;
+  $('#sheet-body').innerHTML = `<div class="book-panel">${bookFacts(g)}${bookFiles(g, 'all')}</div>`;
+}
+function openBook(key) {
+  const g = bookGroups(bookItems).find(x => x.key === key);
+  if (!g) return;
+  openSheet(g.title, g.info.author || '');
+  state.sheet = { kind:'book', id:key };
+  renderBookSheet(); bookControls();
+  loadOverview(g.files[0].book_id);
+}
+async function loadOverview(id) {
+  if (!id || bookOverviews[id] !== undefined) return;
+  try {
+    bookOverviews[id] = (await api(`/api/audiobooks/book/${encodeURIComponent(id)}`)).overview;
+    if (bookOverviews[id]) renderBooks();
+  } catch (err) { console.warn('[Cens-arr] no description:', err.message); }
+}
+function bookTimeWarning(count) {
+  return count === 1
+    ? 'Listening to a full audiobook can take several hours.'
+    : 'Each file is listened to in full, one at a time. Whole books can take several hours each, so a large batch can take days or weeks.';
+}
+async function queueBooks(action, ids, all = false, supplied = null) {
+  if (bookSubmitting || (!supplied && (!bookReady || bookLoading))) return false;
+  const candidates = supplied || bookItems.filter(b => all || ids.includes(b.id));
+  const chosen = candidates.filter(b => b.actions.includes(action));
+  if (!chosen.length) { toast('No eligible audiobook files for this action'); return false; }
+  // Snapshot exactly what was selected and confirmed; newly imported files
+  // must never be included in a destructive request silently.
+  const selection = Object.fromEntries(chosen.map(b => [b.id,b.selection_token]));
+  bookSubmitting = true; bookControls();
+  try {
+    if (action !== 'scan' || all || chosen.length > 20) {
+      const title = action === 'restore' ? 'Restore original audiobook?' : action === 'scan' ? 'Scan audiobook files?' : 'Modify audiobook files?';
+      const body = action === 'scan'
+        ? `Queue ${plural(chosen.length,'file')} for a read-only scan? ${bookTimeWarning(chosen.length)}`
+        : `${plural(chosen.length,'file')} will be replaced at their existing paths. Originals are retained according to your backup policy.${action === 'restore' ? '' : ' '+bookTimeWarning(chosen.length)}`;
+      const ok = await ask(title,body,[{label:'Continue',value:'yes',primary:true}],{danger:action!=='scan'});
+      if (ok !== 'yes') return false;
+    }
+    const data = await api('/api/audiobooks/jobs', {method:'POST', body:{action,
+      ids:chosen.map(b=>b.id), all, selection, confirm:all && action !== 'scan' ? 'MODIFY AUDIOBOOKS' : ''}});
+    toast(plural(data.queued,'audiobook job')+' queued'+(data.skipped ? ` · ${data.skipped} skipped` : '')
+      +(data.queued && action !== 'restore' ? '. Long books can take hours; follow it in Queue.' : ''));
+    if (state.view === 'audiobooks') await refreshBooks();
+    poll();
+    return Boolean(data.queued);
+  } catch (err) {
+    toast(err.message,{error:true});
+    if (err.status === 409 && state.view === 'audiobooks') await refreshBooks();
+    return false;
+  } finally { bookSubmitting = false; bookControls(); }
+}
+async function requeueBook(job) {
+  try {
+    const data = await api('/api/audiobooks?saved=true');
+    const item = data.items.find(b => b.id === job.source_id && b.path === job.path && b.source === job.source);
+    if (!item || !job.audiobook_revision || item.original_revision !== job.audiobook_revision) {
+      toast('This job refers to a different or unavailable revision. Select the current file from Audiobooks.',{error:true});
+      return false;
+    }
+    const action = item.status === 'censored' ? 'recensor' : 'clean';
+    return queueBooks(action,[item.id],false,[item]);
+  } catch(err) { toast(err.message,{error:true}); return false; }
+}
+$('#book-refresh').addEventListener('click',()=>refreshBooks({fresh:true}));
+for (const id of ['book-search','book-filter','book-sort']) {
+  $('#'+id).addEventListener('input',()=>{bookLimit=bookEnd?BOOK_PAGE:Infinity;renderBooks();});
+}
+function setBookView(view) {
+  bookView = view;
+  try { localStorage.setItem('censarr.book_view', view); } catch (e) { /* private window */ }
+  for (const b of $$('[data-book-view]')) b.setAttribute('aria-pressed', String(b.dataset.bookView === view));
+  renderBooks();
+}
+for (const b of $$('[data-book-view]')) {
+  b.setAttribute('aria-pressed', String(b.dataset.bookView === bookView));
+  b.addEventListener('click', () => setBookView(b.dataset.bookView));
+}
+// `toggle` arrives after the click; a redraw in between would close the book.
+$('#book-list').addEventListener('click', event=>{
+  const el = event.target.closest('summary')?.parentElement;
+  if (!el?.matches('.book-group')) return;
+  if (el.open) bookExpanded.delete(el.dataset.group); else bookExpanded.add(el.dataset.group);
+});
+$('#book-list').addEventListener('toggle', event=>{
+  const el=event.target;
+  if (el.matches('details[data-group]')) {
+    if(el.open) {
+      bookExpanded.add(el.dataset.group);
+      loadOverview(bookItems.find(b => (b.group||b.id) === el.dataset.group)?.book_id);
+    } else bookExpanded.delete(el.dataset.group);
+  }
+},true);
+function bookClick(event) {
+  const cover=event.target.closest('[data-book-open]');
+  if(cover) {openBook(cover.dataset.bookOpen);return;}
+  const btn=event.target.closest('[data-book-action]');
+  if(btn) {
+    const ids = btn.dataset.bookGroup
+      // The panel shows every file of the book, whatever the search is.
+      ? (btn.closest('.book-panel') ? bookItems : filteredBooks()).filter(b=>(b.group||b.id)===btn.dataset.bookGroup).map(b=>b.id)
+      : [btn.dataset.bookId];
+    queueBooks(btn.dataset.bookAction,ids);
+  }
+  const review=event.target.closest('[data-book-review]');
+  if(review) openJob(review.dataset.bookReview);
+}
+$('#book-list').addEventListener('click',bookClick);
+$('#sheet-body').addEventListener('click',event=>{ if (state.sheet?.kind === 'book') bookClick(event); });
+$('#book-scan-all').addEventListener('click',()=>queueBooks('scan',[],true));
+$('#book-clean-all').addEventListener('click',()=>queueBooks('clean',[],true));

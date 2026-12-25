@@ -16,7 +16,9 @@ TIMEOUT = 20.0
 
 
 class ArrError(RuntimeError):
-    pass
+    def __init__(self, message, *, discovery_fallback=True):
+        super().__init__(message)
+        self.discovery_fallback = discovery_fallback
 
 
 def _jf_headers(api_key: str) -> dict:
@@ -28,6 +30,7 @@ def _jf_headers(api_key: str) -> dict:
 
 @dataclass
 class Client:
+    api_version = "v3"
     url: str
     api_key: str
 
@@ -37,25 +40,27 @@ class Client:
 
     def _get(self, path: str, **params):
         if not self.url or not self.api_key:
-            raise ArrError(f"{self.name} address and API key are not set")
+            raise ArrError(f"{self.name} address and API key are not set", discovery_fallback=False)
         base = self.url.rstrip("/")
         try:
-            resp = httpx.get(f"{base}/api/v3/{path}", params=params,
-                             headers={"X-Api-Key": self.api_key}, timeout=TIMEOUT)
+            get = getattr(self, "_http", httpx).get
+            resp = get(f"{base}/api/{self.api_version}/{path}", params=params,
+                       headers={"X-Api-Key": self.api_key}, timeout=getattr(self, "_timeout", TIMEOUT))
         except httpx.HTTPError as exc:
-            raise ArrError(f"could not reach {base}: {exc}") from exc
+            raise ArrError(f"could not reach {self.name}: {type(exc).__name__}", discovery_fallback=False) from exc
         if resp.status_code == 401:
-            raise ArrError(f"{self.name} rejected the API key")
+            raise ArrError(f"{self.name} rejected the API key", discovery_fallback=False)
         if resp.status_code == 404:
-            raise ArrError(f"{self.name} answered 404 at {base}/api/v3/{path} - check "
+            raise ArrError(f"{self.name} answered 404 at {base}/api/{self.api_version}/{path} - check "
                            f"the address, including any URL base")
         if resp.status_code >= 400:
-            raise ArrError(f"{resp.status_code} from {base}/api/v3/{path}")
+            raise ArrError(f"{resp.status_code} from {base}/api/{self.api_version}/{path}",
+                           discovery_fallback=resp.status_code in (400, 405, 500))
         try:
             return resp.json()
         except ValueError as exc:
             raise ArrError(f"{base} did not answer like {self.name} - check the "
-                           f"address") from exc
+                           f"address", discovery_fallback=False) from exc
 
     def test(self) -> dict:
         status = self._get("system/status")

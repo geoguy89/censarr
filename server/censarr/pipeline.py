@@ -36,6 +36,14 @@ STAGES = {
     "verifying": (0.97, 1.00),
 }
 
+# Nearly all the time in an audiobook is listening, so it gets most of the bar.
+BOOK_STAGES = {
+    **STAGES,
+    "probing": (0.00, 0.01), "listening": (0.01, 0.90), "matching": (0.90, 0.91),
+    "judging": (0.91, 0.93), "muting": (0.93, 0.98), "remuxing": (0.93, 0.98),
+    "verifying": (0.98, 1.00),
+}
+
 
 def _missing(path: Path) -> str:
     """Why a file could not be opened, in the two cases that mean it.
@@ -66,17 +74,18 @@ class Pipeline:
         # is told which item's file changed (see arr.refresh_for).
         self.item = item or {}
         self.job_id: int | None = None
+        self.stages = STAGES
 
     # -- progress plumbing ------------------------------------------------
     def _stage(self, job_id: int, stage: str, message: str = "") -> None:
         if self.should_cancel():
             raise Cancelled()
         self.job_id = job_id
-        low, _high = STAGES[stage]
+        low, _high = self.stages[stage]
         db.update(job_id, stage=stage, progress=low, message=message)
 
     def _progress(self, job_id: int, stage: str):
-        low, high = STAGES[stage]
+        low, high = self.stages[stage]
         last = [0.0]
 
         def report(fraction: float) -> None:
@@ -120,7 +129,7 @@ class Pipeline:
         # job costs a few seconds.
         asr.unload_model()
 
-        low, high = STAGES["judging"]
+        low, high = self.stages["judging"]
 
         def say(done: int, total: int, word: str) -> None:
             if self.should_cancel():
@@ -751,7 +760,13 @@ def run_job(job_id: int, settings: config.Settings, cache_dir: Path,
                 "title": job["title"]}
         pipeline = Pipeline(settings, cache_dir, should_cancel, item=item)
         action = (job["action"] if "action" in keys else "clean") or "clean"
-        if action == "remove":
+        from . import audiobooks
+        if item["kind"] == "audiobook":
+            pipeline.stages = BOOK_STAGES
+            result = audiobooks.run(job, settings, cache_dir, pipeline)
+        elif audiobooks.protected_path(path, settings):
+            raise ValueError("Use audiobook-specific processing for this path")
+        elif action == "remove":
             result = pipeline.remove(job_id, path)
         elif action == "reorder":
             result = pipeline.reorder(job_id, path)

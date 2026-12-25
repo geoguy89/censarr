@@ -329,6 +329,8 @@ class Worker:
         self.last_monitor_check: float = 0.0
         self.last_monitor_queued: int = 0
         self.last_monitor_films: int = 0
+        self._book_seen = {}
+        self._book_pruned_at = 0.0
         self.films_note: str = ""      # a burst of films left alone, for the UI
         # "Clean anyway": ignore the hold until the queue runs dry, then go
         # back to normal. Deliberately not permanent - it answers "I know, do
@@ -385,11 +387,21 @@ class Worker:
         """
         settings = config.load()
         self.last_monitor_check = time.time()
+        book_jobs = 0
+        if settings.chaptarr.enabled and settings.audiobook_auto:
+            from . import audiobooks
+            try:
+                book_jobs, self._book_seen = audiobooks.auto_queue(settings, self._book_seen)
+            except (arr.ArrError, OSError, ValueError) as exc:
+                print(f"[censarr] audiobook poll failed: {exc}", flush=True)
+                self._book_seen = {}
+        else:
+            self._book_seen = {}
         watched = db.monitors("sonarr")
         films = db.monitors(FILM_MONITOR[0])
         waiting = db.monitors("radarr")
         if not watched and not films and not waiting:
-            return 0
+            return book_jobs
         known = db.job_paths()
         queued = self._check_shows(settings, watched, known) if watched else 0
         new_films = self._check_films(settings, films[0], known) if films else 0
@@ -401,7 +413,7 @@ class Worker:
                   flush=True)
         if new_films:
             print(f"[censarr] queued {new_films} new film(s)", flush=True)
-        return queued + new_films
+        return queued + new_films + book_jobs
 
     def _check_shows(self, settings, watched, known: dict) -> int:
         # Whichever source the library comes from answers this the same way:
@@ -538,9 +550,30 @@ class Worker:
             self.films_note = ""
         return queued
 
+    @staticmethod
+    def _recover_books() -> None:
+        """Finish or undo an audiobook replacement the last stop cut short."""
+        from . import bookrecovery
+        try:
+            settings = config.load()
+            if settings.chaptarr.enabled:
+                bookrecovery.recover_all(settings)
+        except Exception as exc:  # noqa: BLE001 - the queue must start regardless
+            print(f"[censarr] audiobook recovery failed: {exc}", flush=True)
+
     def _loop(self) -> None:
         last_job_at = time.time()
+        self._recover_books()
         while not self._stop.is_set():
+            if time.time() - self._book_pruned_at > 3600:
+                from . import audiobooks
+                try:
+                    audiobook_settings = config.load()
+                    if audiobook_settings.chaptarr.enabled:
+                        audiobooks.prune(audiobook_settings)
+                except (OSError, ValueError) as exc:
+                    print(f"[censarr] audiobook backup cleanup failed: {exc}", flush=True)
+                self._book_pruned_at = time.time()
             job = db.next_queued()
             if job is None:
                 self.holding = ""

@@ -22,6 +22,11 @@ services:
       # in containers here and report /data/media/..., so the media is
       # mounted as /data. Check yours in Settings -> Your library.
       - /mnt/user/data:/data
+      # Optional: your audiobooks, at the container path Chaptarr reports.
+      # Censoring replaces the file, so it needs :rw. With :ro you can only scan.
+      # - /mnt/user/media/audiobooks:/audiobooks:rw
+      # Optional: keep audiobook originals off the appdata cache pool.
+      # - /mnt/user/backups/censarr-audiobooks:/config/audiobook-backups:rw
     # Under contention the server should favour Plex, not this. Shares only
     # matter when the CPU is actually full, so censoring still gets the whole
     # machine when nothing else wants it.

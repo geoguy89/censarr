@@ -117,6 +117,8 @@ services:
       # The right-hand side must be the path your library reports.
       # If Plex or Sonarr says /data/media/tv/..., mount it as /data.
       - /path/to/media:/data
+      # Optional, for audiobooks: the path Chaptarr reports, with write access.
+      # - /path/to/audiobooks:/audiobooks:rw
     environment:
       - TZ=America/New_York
 ```
@@ -752,6 +754,77 @@ The UI tests also need Chromium for Playwright:
 Set `CENSARR_TEST_MODELS` to a folder to keep the model between runs. No
 Sonarr, Plex, Jellyfin or Ollama is needed: the tests start small local
 stand-ins for them.
+
+---
+
+## Experimental audiobook support (Chaptarr)
+
+The Audiobooks page is independent of the Movies/Shows library source. In
+**Settings → Audiobooks**, turn audiobooks on.
+
+First, share your audiobooks folder with the container, at the path Chaptarr reports:
+
+```yaml
+volumes:
+  - /path/to/audiobooks:/audiobooks:rw
+```
+
+On Unraid, edit the container and fill in **Audiobooks**, or use **Add another Path** if
+your template is older. Censoring replaces the file, so it needs write access (`:rw`). With
+read-only access (`:ro`) you can scan but not censor.
+
+Cens-arr looks for Chaptarr on the
+Docker host, by the name `chaptarr` and next to your other services, all on port 8789. It picks
+up the API key when Chaptarr does not ask local addresses to log in; otherwise paste
+the key once. Choose the audiobook folder from the ones mounted into this container.
+Keep the persistent `/config` volume separate from media directories. For large libraries consider a dedicated volume mounted at `/config/audiobook-backups` to avoid filling the appdata pool.
+
+The Audiobooks page shows the last list at once and updates it in the background. The
+first list of a large library can take a while. Titles, authors, series, narrators,
+descriptions and covers come from Chaptarr. The list and details are kept in
+`/config/audiobook-list.json` and `/config/audiobook-details.json`; both can be deleted
+and are made again.
+
+If the Chaptarr catalog is slow or unavailable, select **The audiobook folder**
+under *More options*. This explicitly scans only supported
+audio files in the configured roots, including files Chaptarr has not
+indexed. Hidden paths and symlinks are excluded. API mode remains the
+default and never automatically falls back to directory scanning.
+
+Start with **Scan** on a single book. **Censor** stages a single-stream M4B or
+MP3 candidate and verifies the audio, chapters, artwork and essential tags
+before replacing the original path. A zero-hit scan leaves the file unchanged.
+The original revision is retained in `/config/audiobook-backups` for 30 days by
+default (-1 means indefinitely, 0 means discard after verified replacement).
+The days start over each time the book is censored again.
+Re-censor and Restore original require the retained original. Deleting a
+backup makes exact restoration impossible without reacquiring the source.
+
+A new date, new permissions or a move to another disk does not cost a book its
+**Restore original**: the file is read and recognised by its contents the next
+time the list refreshes. A replacement cut short by a restart is finished or
+undone when Cens-arr starts. If the file is then one it does not know, the book
+says *Recovery required* and offers only **Restore original**, which also keeps
+a copy of the unknown file with the originals.
+
+Automatic processing is off by default; enabling it includes existing files
+and future stable imports within approved roots. The initial feature operates
+per file, including multipart books, without changing part order or names.
+There is no audiobook-specific Plex or Audiobookshelf integration. Players
+continue reading the library, and already downloaded copies are unaffected.
+
+**Start with one book.** Whisper can miss a word, so listen to a censored book
+before doing many. Listening takes a while: a real 11-hour book took a little over
+two hours on a 5 GB graphics card.
+
+Audiobook writes are deliberately conservative: the queued file identity and
+current content must still match, a checksum-verified original and durable
+replacement journal are required, and changed or ambiguous files are left for
+review. Avoid running Chaptarr conversions, renames, upgrades, or other
+audiobook writers during censorship; external writers do not share Cens-arr's
+queue lock. Keep automatic censorship off until a representative real-book
+pilot succeeds. Set up authentication and restrict network access to the
+Cens-arr web interface before enabling write access to your library.
 
 ---
 

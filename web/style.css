@@ -717,3 +717,71 @@ details.menu .menu-list .note { font-size: .78rem; color: var(--muted); padding:
 }
 
 #monitor-status:not(:empty) { margin: -6px 0 16px; }
+
+/* Audiobook library: existing rows, switches and panels, grouped by book. */
+.book-group summary {
+  cursor: pointer; list-style-position: inside; overflow-wrap: anywhere;
+}
+#books-result { white-space: pre-line; overflow-wrap: anywhere; }
+#s-audiobooks .test-row { margin-bottom: 20px; }
+.book-group .actions, .book-panel .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#view-audiobooks .lede { max-width: none; }
+#book-time-note { margin: -8px 0 16px; max-width: 75ch; }
+#book-time-note summary { cursor: pointer; }
+#book-time-note p { margin: 8px 0 0; }
+#book-status { overflow-wrap: anywhere; }
+#book-status:not(:empty) { margin: 0 0 14px; }
+.view-switch { display: flex; gap: 4px; }
+.view-switch [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.book-progress { margin: 0 0 16px; }
+.book-progress .progress { margin-top: 6px; }
+/* Audiobook covers are square or tall; both show whole. */
+.poster.book .art img, .book-about .art img { object-fit: contain; background: var(--poster-fallback); }
+.book-group { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
+.book-group summary .sub { display: block; margin: 5px 0 0 18px; color: var(--muted); font-size: .85rem; }
+.book-group > .actions, .book-panel > .actions { margin: 14px 0 10px; }
+.book-group .row, .book-panel .row { margin-top: 8px; }
+.book-panel .row { flex-wrap: wrap; }
+.book-group .sub, .book-panel .sub, .book-panel .title { overflow-wrap: anywhere; }
+.book-group .book-problem, .book-panel .book-problem { color: var(--error); }
+.book-about { display: flex; gap: 16px; margin: 14px 0; align-items: flex-start; }
+.book-about .art { position: relative; flex: none; width: 120px; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: var(--poster-fallback); }
+.book-about .art img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.book-about .art .initial { position: absolute; inset: 0; display: grid; place-items: center; font-size: 2.2rem; font-weight: 700; color: var(--muted); }
+.book-about .grow { min-width: 0; }
+.book-about dl { margin: 0; display: grid; gap: 5px; font-size: .88rem; }
+.book-about dl div { display: flex; gap: 10px; }
+.book-about dt { color: var(--muted); flex: 0 0 72px; }
+.book-about dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.book-overview { margin-top: 12px; font-size: .88rem; line-height: 1.55; max-width: 75ch; overflow-wrap: anywhere; }
+.book-overview p { margin: 0 0 8px; }
+@media (max-width: 520px) {
+  #view-audiobooks .toolbar .search { flex: 1 1 calc(100% - 60px); }
+  #view-audiobooks .select-inline { flex: 1 1 40%; }
+  #book-count { flex: 1 1 0; text-align: right; }
+  #book-refresh { order: -1; }
+  #view-audiobooks .toolbar .search { order: -2; width: auto; min-width: 0; }
+  .book-about .art { width: 84px; }
+  .book-group { padding: 12px; }
+}
+
+details.plain { margin: 12px 0 18px; }
+details.plain summary { cursor: pointer; color: var(--muted); font-size: .9rem; padding: 6px 0; }
+details.plain[open] summary { margin-bottom: 10px; }
+.folder-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.folder-list:empty { display: none; }
+.folder-list li { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 4px 4px 12px; margin-bottom: 8px; }
+.folder-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folder-list.pick { max-height: 45vh; overflow: auto; margin-top: 12px; }
+.folder-list.pick li { border: 0; padding: 0; margin: 0; }
+.folder-list.pick button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.folder-list.pick button:hover { background: var(--line); }
+.folder-path { color: var(--muted); overflow-wrap: anywhere; margin: 6px 0 0; }
+#books-body .service h3 { margin-bottom: 8px; }
+#books-body .service .test-row, #books-body details.plain { margin-bottom: 8px; }
+#books-folders-h + .hint { margin: 0 0 10px; }
+#books-body .service .fields { margin-top: 0; }
+#books-originals { margin-bottom: 20px; }
+.pager { scroll-margin-top: 120px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.pager span { color: var(--muted); font-size: .88rem; padding: 0 6px; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { .pager span { order: -1; flex: 1 1 100%; text-align: center; } }

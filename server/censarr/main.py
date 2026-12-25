@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import tempfile
 import threading
 import time
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import env
-from . import arr, auth, config, db, judge, library, media, validate, words
+from . import arr, auth, config, db, judge, library, media, validate, words, audiobooks, bookdetails, bookshelf, chaptarr_setup
 from . import worker as watching
 from .worker import Worker
 
@@ -602,17 +603,22 @@ def put_settings(payload: dict):
     if errors:
         return _refuse(errors)
     settings = config.load()
+    problem = _key_for_new_address(payload.get("chaptarr"), settings.chaptarr)
+    if problem:
+        return _refuse({"chaptarr.api_key": problem})
     old_title = settings.track_title
-    for section in ("sonarr", "radarr"):
+    for section in ("sonarr", "radarr", "chaptarr"):
         if section in payload and isinstance(payload[section], dict):
             current = getattr(settings, section)
             for key, value in payload[section].items():
+                if key not in ("url", "api_key", "enabled"):
+                    continue
                 # A masked key means "leave it alone", so the UI can save the
                 # form without ever holding the real key.
                 if key == "api_key" and _masked(value):
                     continue
                 setattr(current, key, value)
-    for key in ("categories", "custom_words", "allow_words", "pad_start", "pad_end",
+    for key in ("audiobook_discovery", "audiobook_roots", "audiobook_backup_days", "audiobook_auto", "categories", "custom_words", "allow_words", "pad_start", "pad_end",
                 "fade", "model", "device", "compute_type", "trim_silence", "keep_backup", "subtitle_track",
                 "asr_backend", "asr_url", "asr_remote_model",
                 "track_title", "censored_audio_priority", "plex_url", "judge_url", "judge_model",
@@ -660,6 +666,28 @@ def _typed_secret(typed, saved: str) -> str:
     return saved if not text or _masked(text) else text
 
 
+NEEDS_ITS_KEY = "Enter the API key for this address. The saved key is only sent to the saved address"
+
+
+def _chaptarr_key(typed, address: str, saved) -> tuple[str, str]:
+    """(key to use, problem). The saved key goes to the saved address only."""
+    key = _typed_secret(typed, "")
+    if key or not saved.api_key:
+        return key, ""
+    if address != validate.url(saved.url, "Chaptarr address")[0]:
+        return "", NEEDS_ITS_KEY
+    return saved.api_key, ""
+
+
+def _key_for_new_address(block, saved) -> str:
+    """The problem with saving another Chaptarr address and keeping the key."""
+    if not isinstance(block, dict) or not block.get("url"):
+        return ""
+    if "api_key" in block and not _masked(block["api_key"]):
+        return ""
+    return _chaptarr_key("", validate.url(block["url"], "Chaptarr address")[0], saved)[1]
+
+
 @app.post("/api/settings/test/{service}")
 def test_service(service: str, payload: dict | None = None):
     """Try a connection with what is in the form, saved or not.
@@ -671,6 +699,7 @@ def test_service(service: str, payload: dict | None = None):
     settings = config.load()
     payload = payload or {}
     saved = {
+        "chaptarr": (settings.chaptarr.url, settings.chaptarr.api_key),
         "sonarr": (settings.sonarr.url, settings.sonarr.api_key),
         "radarr": (settings.radarr.url, settings.radarr.api_key),
         "plex": (settings.plex_url, settings.plex_token),
@@ -684,8 +713,15 @@ def test_service(service: str, payload: dict | None = None):
                                     f"{service.title()} address")
     if problem:
         return {"ok": False, "error": problem}
-    key = _typed_secret(payload.get("api_key"), saved_key)
+    if service == "chaptarr":
+        key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
+        if problem:
+            return {"ok": False, "error": problem}
+    else:
+        key = _typed_secret(payload.get("api_key"), saved_key)
     try:
+        if service == "chaptarr":
+            return audiobooks.Chaptarr(address, key).test()
         if service == "sonarr":
             return arr.Sonarr(address, key).test()
         if service == "radarr":
@@ -1117,6 +1153,10 @@ def _fetch_poster_now(source: str, item_id: int | str, settings, cached: Path) -
         _save_poster(cached, data)
         return True
 
+    if source == "chaptarr":
+        where = bookdetails.cover(settings, str(item_id))
+        return where is not None and _download_poster(*where, cached)
+
     arr_config = {"sonarr": settings.sonarr, "radarr": settings.radarr}.get(source)
     if arr_config is None or not arr_config.url:
         return False
@@ -1125,16 +1165,19 @@ def _fetch_poster_now(source: str, item_id: int | str, settings, cached: Path) -
     # beside it as poster-500.jpg, which is the one to use; the original is
     # the fallback.
     base = f"{arr_config.url.rstrip('/')}/api/v3/mediacover/{item_id}"
-    for name in ("poster-500.jpg", "poster.jpg"):
-        try:
-            with POSTER_FETCHES:
-                resp = httpx.get(f"{base}/{name}", headers={"X-Api-Key": arr_config.api_key},
-                                 timeout=20.0, follow_redirects=True)
-            if resp.status_code == 200 and resp.content:
-                _save_poster(cached, resp.content)
-                return True
-        except Exception:  # noqa: BLE001
-            continue
+    headers = {"X-Api-Key": arr_config.api_key}
+    return any(_download_poster(f"{base}/{name}", headers, cached) for name in ("poster-500.jpg", "poster.jpg"))
+
+
+def _download_poster(url: str, headers: dict, cached: Path) -> bool:
+    try:
+        with POSTER_FETCHES:
+            resp = httpx.get(url, headers=headers, timeout=20.0, follow_redirects=True)
+        if resp.status_code == 200 and resp.content:
+            _save_poster(cached, resp.content)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     return False
 
 
@@ -1647,8 +1690,13 @@ def file_info(path: str):
 def add_jobs(payload: dict):
     """Queue one or many. `items` is [{kind,title,subtitle,path,source,source_id}]."""
     items = payload.get("items") or []
-    if not items:
-        raise HTTPException(400, "nothing to queue")
+    if not isinstance(items, list) or not items or any(not isinstance(item, dict) for item in items):
+        raise HTTPException(400, "nothing valid to queue")
+    settings = config.load()
+    if any(item.get("kind") == "audiobook" or
+           audiobooks.protected_path(Path(str(item.get("path") or "")), settings)
+           for item in items):
+        raise HTTPException(400, "Use the audiobook jobs endpoint")
 
     # Cleaning a season, or an episode of a show being watched, is a statement
     # that this show should stay clean - so the show is marked to catch the
@@ -1680,8 +1728,195 @@ def add_jobs(payload: dict):
     return {"queued": len(added), "already_queued": skipped, "ids": added}
 
 
+def _chaptarr_answers(payload: dict, settings) -> dict:
+    address, problem = validate.url(payload.get("url"), "Chaptarr address")
+    if problem:
+        return {"ok": False, "api_error": problem}
+    key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
+    if problem:
+        return {"ok": False, "api_error": problem}
+    try:
+        about = audiobooks.Chaptarr(address, key).test()
+    except arr.ArrError as exc:
+        return {"ok": False, "api_error": str(exc)}
+    return {"ok": True, "chaptarr": about}
+
+
+@app.post("/api/audiobooks/check")
+def audiobook_check(payload: dict):
+    if payload.get("connection_only"):
+        return _chaptarr_answers(payload, config.load())
+    settings = config.load()
+    validated, errors = validate.check({"audiobook_roots": payload.get("roots", settings.audiobook_roots)})
+    if errors:
+        return _refuse(errors)
+    settings.audiobook_roots = validated["audiobook_roots"]
+    try:
+        roots = audiobooks.root_health(settings)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc))
+    result = {"roots": roots, "ok": all(r["readable"] for r in roots),
+              "write_ready": all(r["readable"] and r["writable"] for r in roots)}
+    if payload.get("discovery", settings.audiobook_discovery) == "chaptarr":
+        address, problem = validate.url(payload.get("url", settings.chaptarr.url), "Chaptarr address")
+        key = ""
+        if not problem:
+            key, problem = _chaptarr_key(payload.get("api_key"), address, settings.chaptarr)
+        if problem:
+            result.update(ok=False, api_error=problem, write_ready=False)
+            return result
+        client = audiobooks.Chaptarr(address, key)
+        try:
+            result["chaptarr"] = client.test()
+            result["chaptarr_roots"] = client.root_folders()
+            api_roots = [Path(r["path"]) for r in result["chaptarr_roots"] if r.get("path")]
+            if not api_roots:
+                result.update(ok=False, api_error="Connected, but Chaptarr library roots could not be verified")
+            elif not all(any(Path(r["path"]).is_relative_to(a) or a.is_relative_to(Path(r["path"]))
+                             for a in api_roots) for r in roots):
+                result.update(ok=False, api_error="Approved folders do not match Chaptarr's reported library roots")
+        except arr.ArrError as exc:
+            result.update(ok=False, api_error=str(exc))
+    result["write_ready"] = result["write_ready"] and result["ok"]
+    return result
+
+
+@app.post("/api/audiobooks/connect")
+def audiobook_connect(payload: dict | None = None):
+    """Find Chaptarr and save its address and key.
+
+    Saved here rather than handed to the page: Chaptarr gives this container a
+    key it might not give whoever is looking at the page.
+    """
+    typed, problem = validate.url((payload or {}).get("url"), "Chaptarr address")
+    if problem:
+        return _refuse({"chaptarr.url": problem})
+    settings = config.load()
+    saved = settings.chaptarr
+    if saved.url and saved.api_key and typed in ("", saved.url):
+        found = {"url": saved.url, "key": saved.api_key}
+        try:
+            audiobooks.Chaptarr(saved.url, saved.api_key).test()
+        except arr.ArrError:
+            found = chaptarr_setup.find(settings, typed)
+    else:
+        found = chaptarr_setup.find(settings, typed)
+    if not found:
+        return {"found": False}
+    if not found["key"]:
+        return {"found": True, "connected": False, "url": found["url"]}
+    client = audiobooks.Chaptarr(found["url"], found["key"])
+    try:
+        about = client.test()
+        folders, missing = chaptarr_setup.library_folders(client)
+    except arr.ArrError as exc:
+        raise HTTPException(502, str(exc))
+    current = config.load()
+    current.chaptarr.url, current.chaptarr.api_key = found["url"], found["key"]
+    config.save(current)
+    return {"found": True, "connected": True, "url": found["url"],
+            "version": about["version"], "folders": folders, "missing": missing}
+
+
+@app.get("/api/audiobooks/folders")
+def audiobook_folders(path: str = ""):
+    try:
+        return chaptarr_setup.browse(config.load(), _visible_roots(), path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(400, "That folder could not be opened")
+
+
+@app.get("/api/audiobooks")
+def audiobook_library(refresh: bool = False, saved: bool = False):
+    """The saved list at once; a new one is made meanwhile, unless `saved`."""
+    settings = config.load()
+    if not settings.chaptarr.enabled:
+        return {"items": [], "enabled": False}
+    try:
+        listing = {**bookshelf.view(settings, refresh=refresh, saved_only=saved), "enabled": True}
+    except (arr.ArrError, ValueError, OSError) as exc:
+        raise HTTPException(502, str(exc))
+    # Plain JSON already: FastAPI's own conversion takes seconds on 5,000 files.
+    return Response(json.dumps(listing), media_type="application/json")
+
+
+@app.get("/api/audiobooks/progress")
+def audiobook_progress():
+    return bookshelf.progress(config.load())
+
+
+@app.get("/api/audiobooks/book/{book_id}")
+def audiobook_details(book_id: int):
+    return {"overview": bookdetails.known(book_id).get("overview", "")}
+
+
+@app.post("/api/audiobooks/jobs")
+def audiobook_jobs(payload: dict):
+    settings = config.load()
+    if not settings.chaptarr.enabled:
+        raise HTTPException(400, "Enable Audiobooks first")
+    action = payload.get("action", "scan")
+    if action not in ("scan", "clean", "restore", "recensor"):
+        raise HTTPException(400, "Unknown audiobook action")
+    ids = payload.get("ids")
+    all_files = payload.get("all", False)
+    if not isinstance(all_files, bool) or (ids is not None and (
+            not isinstance(ids, list) or any(not isinstance(i, (str, int)) or isinstance(i, bool) for i in ids))):
+        raise HTTPException(400, "Invalid audiobook selection")
+    if not all_files and not ids:
+        raise HTTPException(400, "Select audiobook files")
+    selection = payload.get("selection")
+    if selection is not None and (not isinstance(selection, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str) or len(v) != 64
+            for k, v in selection.items())):
+        raise HTTPException(400, "Invalid audiobook selection token")
+    if all_files and action in ("clean", "restore", "recensor") and payload.get("confirm") != "MODIFY AUDIOBOOKS":
+        raise HTTPException(400, "Confirm bulk audiobook modification")
+    wanted = set(map(str, ids or []))
+    if all_files and selection is not None:
+        wanted = set(selection)
+    try:
+        # Only the picked files are looked up again. With no list of files,
+        # "all" means whatever Chaptarr has right now.
+        items = (audiobooks.catalog(settings, refresh=True) if all_files and selection is None
+                 else audiobooks.catalog(settings, only=wanted))
+    except (arr.ArrError, ValueError, OSError) as exc:
+        raise HTTPException(502, str(exc))
+    selected = [item for item in items if
+                (all_files and selection is None) or item["id"] in wanted]
+    # Validate the whole selected snapshot before enqueuing even one write.
+    if selection is not None:
+        if ({item["id"] for item in selected} != wanted or
+                any(selection.get(item["id"]) != item["selection_token"] for item in selected)):
+            raise HTTPException(409, "Audiobook selection changed. Refresh and review before queueing.")
+    queued = []
+    skipped = 0
+    for item in selected:
+        if action not in item["actions"]:
+            skipped += 1
+            continue
+        jid = db.enqueue("audiobook", item["title"], item["path"],
+                         subtitle=item["name"], source=item["source"],
+                         source_id=item["id"], action=action,
+                         audiobook_signature=json.dumps(item["signature"]))
+        if jid is not None:
+            queued.append(jid)
+        else:
+            skipped += 1
+    worker.nudge()
+    return {"queued": len(queued), "ids": queued, "skipped": skipped}
+
+
+
 @app.get("/api/jobs")
-def list_jobs(limit: int = 100, include_finished: bool = False):
+def list_jobs(limit: int | None = None, include_finished: bool = False):
+    # Everything still open, however many: the page counts, selects and orders
+    # from this list, so a cut-off one is wrong and not just short. Finished
+    # jobs only ever grow, so those keep a limit.
+    if limit is None:
+        limit = 100 if include_finished else -1
     rows = [dict(r) for r in db.recent(limit, include_finished=include_finished)]
     counts = db.count_by_status()
     return {"items": rows, "busy": worker.busy, "holding": worker.holding,
@@ -1787,6 +2022,8 @@ def remove_all_cleaned(payload: dict):
         raise HTTPException(400, 'send {"confirm": "REMOVE ALL"} to do this')
     queued = 0
     for row in db.history(limit=10000):
+        if row["kind"] == "audiobook":
+            continue
         if db.enqueue(kind=row["kind"], title=row["title"],
                       subtitle=f"{row['subtitle']} (removing)", path=row["path"],
                       source=row["source"], source_id=row["source_id"],
@@ -1807,7 +2044,9 @@ def job_detail(job_id: int):
     row = db.get(job_id)
     if row is None:
         raise HTTPException(404, "no such job")
-    rules = db.overrides(row["path"])
+    key = (audiobooks.override_key(row["path"], row["audiobook_revision"])
+           if row["kind"] == "audiobook" else row["path"])
+    rules = db.overrides(key)
     found = []
     for d in db.detections(job_id):
         item = dict(d)
@@ -1832,10 +2071,12 @@ def override_detection(detection_id: int, payload: dict):
     word = words.normalize(row["text"])
     if job is None or not word:
         raise HTTPException(400, "that detection has no file or word")
+    key = (audiobooks.override_key(job["path"], job["audiobook_revision"])
+           if job["kind"] == "audiobook" else job["path"])
     if verdict == "clear":
-        db.override_clear(job["path"], row["start"], word)
+        db.override_clear(key, row["start"], word)
     else:
-        db.override_set(job["path"], row["start"], word, verdict)
+        db.override_set(key, row["start"], word, verdict)
     return {"word": word, "verdict": "" if verdict == "clear" else verdict,
             "at": row["start"]}
 
