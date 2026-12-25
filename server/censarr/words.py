@@ -52,7 +52,8 @@ STRONG = [
     "clusterfuck", "fuckup", "fuckwit", "fuckhead", "fuckboy",
     "shit", "shits", "shitty", "shitting", "shitted", "shithead", "shithole",
     "shitshow", "shitstorm", "bullshit", "horseshit", "dipshit", "batshit",
-    "shitface", "shitbag", "shitload", "apeshit",
+    "shitface", "shitbag", "shitload", "apeshit", "shitless", "bullshitting",
+    "mindfuck",
     "cunt", "cunts",
     "twat", "twats",
     "wanker", "wankers", "wank",
@@ -64,7 +65,7 @@ STRONG = [
 MILD = [
     # "damning" is deliberately absent: "damning evidence" is ordinary English
     # and was muted once on exactly that line.
-    "damn", "damned", "damnit", "dammit", "goddamnit",
+    "damn", "damned", "damnit", "dammit", "goddamnit", "goddammit",
     "hell", "hells",
     "ass", "asses", "arse", "arses", "jackass", "dumbass", "badass", "smartass",
     "bitch", "bitches", "bitching", "bitchy",
@@ -81,7 +82,7 @@ MILD = [
 
 # The Lord's name. Exclamations only - see REVERENT_CONTEXT below.
 BLASPHEMY = [
-    "goddamn", "goddamned", "goddamnit",
+    "goddamn", "goddamned", "goddamnit", "goddammit",
     "godsake",
 ]
 
@@ -211,6 +212,19 @@ def normalize(token: str) -> str:
     """ASR output to a bare comparable word: 'Fucking,' -> 'fucking'."""
     text = unicodedata.normalize("NFKC", str(token or "")).translate(_APOS).lower()
     return _STRIP.sub("", text)
+
+
+def _spellings(token: str) -> tuple[str, ...]:
+    """The token, then the ways a listed word is also written: hyphenated
+    ("mother-fucker", "god-damn") and with the g dropped ("fuckin'").
+
+    These are only looked up in the lists, never grown into new words, so
+    "rockin'" and "well-dressed" still match nothing.
+    """
+    joined = token.replace("-", "")
+    if joined.endswith("in'"):
+        return token, joined, joined[:-1] + "g"
+    return token, joined
 
 
 def _stem_forms(word: str) -> set[str]:
@@ -354,7 +368,10 @@ class Matcher:
                     i = end_i
                     continue
 
-            category = self._index.get(token)
+            spellings = _spellings(token)
+            category = None
+            if not self._never.intersection(spellings):
+                category = next((self._index[s] for s in spellings if s in self._index), None)
             if category:
                 solo_blasphemy = category == "blasphemy" and token in BLASPHEMY_SOLO
                 if (solo_blasphemy and token in self.context_words
