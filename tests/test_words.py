@@ -32,6 +32,12 @@ def censored(sentence: str, **kw) -> list[str]:
     ("he called him a faggot", ["faggot"]),
     ("two shits given", ["shits"]),
     ("the bitch's car", ["bitch's"]),
+    ("no fuckin' way", ["fuckin'"]),
+    ("no fuckin’ way", ["fuckin’"]),
+    ("quit your bitchin' and bullshittin' now", ["bitchin'", "bullshittin'"]),
+    ("that mother-fucker is a fuck-up", ["mother-fucker", "fuck-up"]),
+    ("that god-damn dog", ["god-damn"]),
+    ("goddammit I was scared shitless", ["goddammit", "shitless"]),
 ])
 def test_listed_words_are_caught(sentence, want):
     assert censored(sentence) == want
@@ -44,6 +50,8 @@ def test_listed_words_are_caught(sentence, want):
     "bass guitar", "cucumber sandwiches", "massive damage", "a bloody nose",
     "he screwed in the bulb", "damning evidence", "a cocky grin",
     "a cocker spaniel", "a booby trap",
+    "a well-dressed man", "rockin' and rollin'", "cock-a-doodle-doo",
+    "damnin' evidence", "a half-hour show",
 ])
 def test_innocent_words_are_left_alone(phrase):
     assert censored(phrase) == []
@@ -90,6 +98,11 @@ def test_household_exceptions():
     # is the one that was added to correct a mistake.
     assert censored("what a muppet", extra=("muppet",),
                     never=frozenset({"muppet"})) == []
+
+
+def test_never_list_covers_other_spellings():
+    assert censored("no fuckin' way", never=frozenset({"fucking"})) == []
+    assert censored("that god-damn dog", never=frozenset({"goddamn"})) == []
 
 
 def test_never_list_is_normalised():
